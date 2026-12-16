@@ -1,0 +1,77 @@
+{
+  "personal": {
+    "first_name": "Jane",
+    "last_name": "Doe",
+    "full_name": "Jane Doe",
+    "email": "jane.doe@example.edu",
+    "phone": "+1 555-010-2030",
+    "date_of_birth": "2001-04-15",
+    "address_line1": "123 University Ave",
+    "address_line2": "Apt 4B",
+    "city": "Boston",
+    "state": "Massachusetts",
+    "postal_code": "02115",
+    "country": "United States",
+    "country_code": "US",
+    "nationality": "United States",
+    "linkedin_url": "https://linkedin.com/in/janedoe",
+    "github_url": "https://github.com/janedoe",
+    "portfolio_url": "https://janedoe.dev"
+  },
+  "education": [
+    {
+      "institution": "Example Institute of Technology",
+      "degree": "Master of Science in Computer Science",
+      "degree_level": "masters",
+      "major": "Machine Learning",
+      "status": "In Progress",
+      "start_date": "08/2025",
+      "end_date": "05/2027",
+      "graduation_year": "2027",
+      "gpa": "3.9",
+      "gpa_scale": "4.0"
+    },
+    {
+      "institution": "State University",
+      "degree": "Bachelor of Science in Computer Science",
+      "degree_level": "bachelors",
+      "major": "Computer Science",
+      "status": "Completed",
+      "start_date": "08/2021",
+      "end_date": "05/2025",
+      "graduation_year": "2025",
+      "gpa": "3.85",
+      "gpa_scale": "4.0"
+    }
+  ],
+  "experience": [
+    {
+      "company": "Acme Analytics Lab",
+      "role": "Data Science Intern",
+      "location": "Boston, MA",
+      "start_date": "05/2025",
+      "end_date": "08/2025",
+      "current": false
+    }
+  ],
+  "test_scores": [
+    {
+      "exam": "GRE",
+      "score": "328 / 340",
+      "rank": "",
+      "percentile": "96"
+    }
+  ],
+  "skills": ["Python", "SQL", "PyTorch", "Scikit-learn", "Docker"],
+  "work_authorization": {
+    "authorized_to_work": true,
+    "requires_sponsorship": false,
+    "notice_period": "Immediate",
+    "salary_expectation": ""
+  },
+  "preferences": {
+    "availability_window": "May 2027 - August 2027",
+    "research_interests": "Machine Learning, Data Systems, and Optimization"
+  },
+  "custom_qa_cache": {}
+}

@@ -1,0 +1,6 @@
+extension/bundled/profile.json
+extension/bundled/*.pdf
+bridge/data/
+__pycache__/
+*.pyc
+.DS_Store

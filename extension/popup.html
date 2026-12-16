@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ApplyPilot</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div>
+        <h1>ApplyPilot</h1>
+        <p class="subtitle">Gesture-Only · Local-First</p>
+      </div>
+      <button id="btn-open-hud" class="btn-small-primary" title="Inject HUD into this tab only">Open HUD</button>
+    </div>
+
+    <div class="status-bar">
+      <span class="dot offline" id="status-dot"></span>
+      <span id="status-text">Checking profile...</span>
+    </div>
+
+    <div class="section">
+      <label class="field-label" for="resume-select">Default Resume Slot</label>
+      <select id="resume-select">
+        <option value="primary">Primary Resume / CV</option>
+        <option value="secondary">Secondary Resume / CV</option>
+      </select>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="toggle-skipfilled" checked />
+        <span>Skip fields already populated on page</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="toggle-ats-iframes" />
+        <span>Allow embedded ATS iframes (Greenhouse, Lever, Ashby, Workable)</span>
+      </label>
+    </div>
+
+    <div class="actions">
+      <button id="btn-autofill" class="btn-primary">Autofill Current Page</button>
+      <button id="btn-clear" class="btn-secondary">Clear</button>
+    </div>
+
+    <div class="section divider">
+      <div class="row-between">
+        <span class="field-label">Active Profile</span>
+        <span class="profile-tag" id="profile-summary">Not loaded</span>
+      </div>
+      <div class="btn-row">
+        <label class="btn-small file-btn">
+          Load JSON
+          <input type="file" id="import-profile" accept=".json,application/json" hidden />
+        </label>
+        <button id="btn-export-profile" class="btn-small">Export JSON</button>
+        <button id="btn-sync-bridge" class="btn-small" title="Pull profile from authenticated local bridge">Bridge Sync</button>
+      </div>
+    </div>
+
+    <details class="collapsible">
+      <summary>Documents (Stored in IndexedDB)</summary>
+      <div class="pdf-grid">
+        <div class="pdf-item">
+          <div class="row-between">
+            <span>Primary Resume: <strong id="status-resume_primary">None</strong></span>
+            <button class="btn-link" data-del-key="resume_primary">Remove</button>
+          </div>
+          <input type="file" data-doc-key="resume_primary" accept="application/pdf" />
+        </div>
+        <div class="pdf-item">
+          <div class="row-between">
+            <span>Secondary Resume: <strong id="status-resume_secondary">None</strong></span>
+            <button class="btn-link" data-del-key="resume_secondary">Remove</button>
+          </div>
+          <input type="file" data-doc-key="resume_secondary" accept="application/pdf" />
+        </div>
+        <div class="pdf-item">
+          <div class="row-between">
+            <span>Cover / Motivation Letter: <strong id="status-cover_letter">None</strong></span>
+            <button class="btn-link" data-del-key="cover_letter">Remove</button>
+          </div>
+          <input type="file" data-doc-key="cover_letter" accept="application/pdf" />
+        </div>
+        <div class="pdf-item">
+          <div class="row-between">
+            <span>Transcript: <strong id="status-transcript">None</strong></span>
+            <button class="btn-link" data-del-key="transcript">Remove</button>
+          </div>
+          <input type="file" data-doc-key="transcript" accept="application/pdf" />
+        </div>
+      </div>
+    </details>
+
+    <details class="collapsible">
+      <summary>Optional Local Bridge Settings</summary>
+      <div class="bridge-box">
+        <label class="field-label" for="bridge-url">Bridge URL</label>
+        <input type="url" id="bridge-url" class="text-input" placeholder="http://127.0.0.1:8765" />
+        <label class="field-label" for="bridge-token">Bridge Token (X-Bridge-Token)</label>
+        <input type="password" id="bridge-token" class="text-input" placeholder="Paste token from bridge/server.py" />
+        <button id="btn-save-bridge" class="btn-small" style="width: 100%;">Save Bridge Settings</button>
+      </div>
+    </details>
+
+    <div class="policy-footer">
+      Manual Submit Policy: does not click Submit buttons. Review before submitting.
+    </div>
+  </div>
+  <script src="lib/profile.js"></script>
+  <script src="lib/db.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
