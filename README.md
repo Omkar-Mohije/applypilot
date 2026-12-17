@@ -1,6 +1,12 @@
 # ApplyPilot
 
-A gesture-only, local-first Chrome (Manifest V3) extension for assisting with job, internship, and fellowship application forms.
+**A gesture-only, local-first Chrome (Manifest V3) extension for assisting with job, internship, and fellowship application forms.**
+
+![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-2563eb)
+![License: MIT](https://img.shields.io/badge/License-MIT-16a34a)
+![Local-First](https://img.shields.io/badge/Privacy-Local--First%20(No%20Cloud)-0f766e)
+
+[Manual Setup & Verification Guide](MANUAL_GUIDE.md) · [MIT License](LICENSE) · [Starter Profile Template](extension/bundled/profile.example.json)
 
 ---
 
@@ -174,6 +180,6 @@ npm run test:e2e                      # Real Chromium MV3 extension E2E tests (f
 
 ## License & Third-Party Dependencies
 
-- **Repository License:** No `LICENSE` file is currently committed to the repository pending owner confirmation.
+- **Repository License:** Licensed under the [MIT License](LICENSE).
 - **Runtime extension & bridge dependencies:** Zero third-party runtime packages are bundled in [extension/](extension/) or [bridge/](bridge/).
 - **Development/test dependencies (devDependencies only):** `jsdom` (MIT) and `playwright` / `playwright-core` (Apache-2.0).

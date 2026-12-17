@@ -1,6 +1,7 @@
 {
   "name": "applypilot",
   "version": "2.0.0",
+  "license": "MIT",
   "private": true,
   "description": "Gesture-only, local-first Chrome MV3 autofill extension",
   "scripts": {
