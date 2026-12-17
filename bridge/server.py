@@ -2,169 +2,279 @@
 """Optional authenticated local companion server for ApplyPilot.
 
 Security controls:
-- Binds strictly to 127.0.0.1
-- Sends NO CORS headers (browser webpages cannot read responses)
-- Requires X-Bridge-Token header (constant-time compare)
-- Rejects unexpected Origin headers (only chrome-extension:// allowed)
-- Enforces Content-Type: application/json on POST (blocks text/plain CSRF)
+- Binds strictly to 127.0.0.1; Host header must be 127.0.0.1/localhost (blocks DNS rebinding)
+- Sends NO CORS headers and rejects OPTIONS with 403
+- Requires X-Bridge-Token (or X-IAF-Token) header (constant-time compare)
+- Rejects unexpected Origin headers (only chrome-extension:// allowed, optionally pinned)
+- Enforces Content-Type: application/json on POST (blocks text/plain CSRF) + size limit
 - Strict docKey allowlist (no path traversal)
+- Blocks sensitive, identity, consent, and demographic keys from /qa-cache
 - Thread-safe atomic writes to profile.json
 """
 
+import argparse
 import hmac
 import json
 import os
 import re
 import secrets
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-HOST = "127.0.0.1"
-PORT = int(os.environ.get("BRIDGE_PORT", "8765"))
-DATA_DIR = Path(os.environ.get("BRIDGE_DATA_DIR", Path(__file__).parent / "data")).resolve()
-ALLOWED_EXT_ID = os.environ.get("ALLOWED_EXTENSION_ID", "").strip()
-BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", "").strip() or secrets.token_hex(24)
+DEFAULT_DATA_DIR = Path(os.environ.get("BRIDGE_DATA_DIR", Path(__file__).parent / "data")).resolve()
+MAX_BODY = 20_000
+
+ALLOWED_DOCS = {
+    "resume_primary": ["resume_primary.pdf"],
+    "resume_secondary": ["resume_secondary.pdf", "resume_alt.pdf"],
+    "cover_letter": ["cover_letter.pdf"],
+    "transcript": ["transcript.pdf"],
+}
+
+PROTECTED_RE = re.compile(
+    r"\b(password|passwd|passcode|otp|one[- ]?time|verification\s+code|2fa|mfa|security\s+code|captcha|"
+    r"cvv|cvc|csc|card\s+number|credit\s+card|debit\s+card|iban|swift|routing\s+number|account\s+number|"
+    r"ifsc|upi|atm\s+pin|ssn|social\s+security|passport|aadhaa?r|pan\s+number|pan\s+card|tax\s+id|"
+    r"national\s+id|government\s+id|driver'?s?\s+licen[cs]e|terms|consent|privacy\s+policy|gdpr|declaration|"
+    r"first\s+name|last\s+name|full\s+name|given\s+name|family\s+name|surname|name|"
+    r"email|e-?mail|phone|mobile|telephone|whatsapp|address|street|city|postal|zip|zipcode|pincode|"
+    r"country|nationality|citizenship|date\s+of\s+birth|dob|birth|linkedin|github|"
+    r"university|institution|college|school|employer|company|salary|compensation|"
+    r"gender|sex|race|ethnic\w*|veteran|disability|disabled|religion|caste|sexual\s+orientation|"
+    r"marital\s+status|pronouns?|referee\w*|recommender\w*|emergency\s+contact|guardian|next\s+of\s+kin)\b",
+    re.IGNORECASE,
+)
+
+SENSITIVE_VALUE_RE = re.compile(
+    r"\b(password|passwd|otp|cvv|cvc|card\s+number|ssn|passport|aadhaa?r|pan\s+number|iban|atm\s+pin)\b",
+    re.IGNORECASE,
+)
 
 PROFILE_LOCK = threading.Lock()
 
-ALLOWED_DOCS = {
-    "resume_primary": "resume_primary.pdf",
-    "resume_secondary": "resume_secondary.pdf",
-    "cover_letter": "cover_letter.pdf",
-    "transcript": "transcript.pdf",
-}
 
-SENSITIVE_RE = re.compile(
-    r"\b(password|otp|cvv|card\s+number|ssn|passport|aadhaa?r|pan\s+number|bank|iban|terms|consent)\b",
-    re.IGNORECASE,
-)
+def normalize_text(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]+", " ", (text or "").lower())).strip()
+
+
+def load_or_create_token(path: Path) -> str:
+    if path.is_file():
+        existing = path.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+    path.parent.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_urlsafe(32)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(token + "\n")
+    return token
 
 
 def atomic_write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except Exception:
+        if tmp.exists():
+            tmp.unlink()
+        raise
 
 
-class BridgeHandler(BaseHTTPRequestHandler):
-    def _send_json(self, status: int, body: dict) -> None:
-        raw = json.dumps(body).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(raw)
+def make_handler(cfg):
+    class BridgeHandler(BaseHTTPRequestHandler):
+        server_version = "ApplyPilotBridge/2.0"
 
-    def _is_authorized(self) -> bool:
-        origin = self.headers.get("Origin", "").strip()
-        if origin:
-            if ALLOWED_EXT_ID:
-                if origin != f"chrome-extension://{ALLOWED_EXT_ID}":
-                    return False
-            elif not origin.startswith("chrome-extension://"):
+        def log_message(self, fmt, *args):
+            if cfg.verbose:
+                super().log_message(fmt, *args)
+
+        def _send_bytes(self, status: int, body: bytes, content_type: str, extra: dict | None = None) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_json(self, status: int, body: dict) -> None:
+            self._send_bytes(status, json.dumps(body).encode("utf-8"), "application/json; charset=utf-8")
+
+        def _is_authorized(self) -> bool:
+            host = (self.headers.get("Host") or "").split(":")[0].lower()
+            if host not in ("127.0.0.1", "localhost"):
+                self._send_json(403, {"error": "Invalid Host header"})
                 return False
 
-        token = self.headers.get("X-Bridge-Token", "").strip()
-        return bool(token) and hmac.compare_digest(token, BRIDGE_TOKEN)
+            origin = self.headers.get("Origin")
+            if origin is not None:
+                origin = origin.strip()
+                if cfg.extension_id:
+                    ok = origin == f"chrome-extension://{cfg.extension_id}"
+                else:
+                    ok = origin.startswith("chrome-extension://")
+                if not ok:
+                    self._send_json(403, {"error": "Forbidden Origin"})
+                    return False
 
-    def do_GET(self) -> None:
-        if not self._is_authorized():
-            self._send_json(401, {"error": "Unauthorized"})
-            return
+            token = (self.headers.get("X-Bridge-Token") or self.headers.get("X-IAF-Token") or "").strip()
+            if not token or not hmac.compare_digest(token.encode("utf-8"), cfg.token.encode("utf-8")):
+                self._send_json(401, {"error": "Unauthorized"})
+                return False
+            return True
 
-        path = urlparse(self.path).path
+        def do_OPTIONS(self) -> None:
+            self._send_json(403, {"error": "CORS not allowed"})
 
-        if path == "/health":
-            self._send_json(200, {"ok": True})
-            return
-
-        if path == "/profile":
-            profile_path = DATA_DIR / "profile.json"
-            with PROFILE_LOCK:
-                if not profile_path.is_file():
-                    self._send_json(404, {"error": "profile.json not found in data dir"})
-                    return
-                try:
-                    data = json.loads(profile_path.read_text(encoding="utf-8"))
-                except Exception:
-                    self._send_json(500, {"error": "Malformed profile.json"})
-                    return
-            self._send_json(200, data)
-            return
-
-        if path.startswith("/document/"):
-            doc_key = path[len("/document/"):]
-            filename = ALLOWED_DOCS.get(doc_key)
-            if not filename:
-                self._send_json(400, {"error": "Invalid document key"})
+        def do_GET(self) -> None:
+            if not self._is_authorized():
                 return
-            file_path = (DATA_DIR / filename).resolve()
-            if file_path.parent != DATA_DIR or not file_path.is_file():
+
+            path = urlparse(self.path).path
+
+            if path == "/health":
+                self._send_json(200, {"ok": True})
+                return
+
+            if path == "/profile":
+                with PROFILE_LOCK:
+                    if not cfg.profile.is_file():
+                        self._send_json(404, {"error": "profile.json not found"})
+                        return
+                    try:
+                        data = json.loads(cfg.profile.read_text(encoding="utf-8"))
+                    except Exception:
+                        self._send_json(500, {"error": "Malformed profile.json"})
+                        return
+                self._send_json(200, data)
+                return
+
+            m = re.fullmatch(r"/document/([a-z_]+)", path)
+            if m and m.group(1) in ALLOWED_DOCS:
+                candidates = ALLOWED_DOCS[m.group(1)]
+                for filename in candidates:
+                    file_path = (cfg.docs_dir / filename).resolve()
+                    if file_path.parent == cfg.docs_dir and file_path.is_file():
+                        self._send_bytes(200, file_path.read_bytes(), "application/pdf", {"X-Filename": filename})
+                        return
                 self._send_json(404, {"error": "Document not found"})
                 return
-            blob = file_path.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/pdf")
-            self.send_header("Content-Length", str(len(blob)))
-            self.send_header("X-Filename", filename)
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(blob)
-            return
 
-        self._send_json(404, {"error": "Not found"})
+            if path.startswith("/document/"):
+                self._send_json(404, {"error": "Document not found"})
+                return
 
-    def do_POST(self) -> None:
-        if not self._is_authorized():
-            self._send_json(401, {"error": "Unauthorized"})
-            return
-
-        if urlparse(self.path).path != "/qa-cache":
             self._send_json(404, {"error": "Not found"})
-            return
 
-        content_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
-        if content_type != "application/json":
-            self._send_json(415, {"error": "Content-Type must be application/json"})
-            return
+        def do_POST(self) -> None:
+            if not self._is_authorized():
+                return
 
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            self._send_json(400, {"error": "Invalid Content-Length"})
-            return
+            if urlparse(self.path).path != "/qa-cache":
+                self._send_json(404, {"error": "Not found"})
+                return
 
-        if length <= 0 or length > 65536:
-            self._send_json(413, {"error": "Invalid payload size"})
-            return
+            content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if content_type != "application/json":
+                self._send_json(415, {"error": "Content-Type must be application/json"})
+                return
 
-        try:
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-        except Exception:
-            self._send_json(400, {"error": "Invalid JSON"})
-            return
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json(400, {"error": "Invalid Content-Length"})
+                return
 
-        question = str(body.get("question", "")).strip().lower()
-        answer = str(body.get("answer", "")).strip()
-        if not question or not answer or SENSITIVE_RE.search(question) or SENSITIVE_RE.search(answer):
-            self._send_json(400, {"error": "Rejected empty or sensitive Q&A"})
-            return
+            if length <= 0 or length > MAX_BODY:
+                self._send_json(413, {"error": "Invalid payload size"})
+                return
 
-        profile_path = DATA_DIR / "profile.json"
-        with PROFILE_LOCK:
-            profile = json.loads(profile_path.read_text(encoding="utf-8")) if profile_path.is_file() else {}
-            profile.setdefault("custom_qa_cache", {})[question] = answer
-            atomic_write_json(profile_path, profile)
-        self._send_json(200, {"ok": True})
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                question = normalize_text(str(body["question"]))
+                answer = str(body["answer"]).strip()
+            except Exception:
+                self._send_json(400, {"error": "Invalid JSON body"})
+                return
+
+            if (
+                not question
+                or len(question) < 3
+                or len(question) > 160
+                or not answer
+                or len(answer) > 4000
+                or PROTECTED_RE.search(question)
+                or SENSITIVE_VALUE_RE.search(answer)
+            ):
+                self._send_json(422, {"error": "Rejected empty or protected Q&A"})
+                return
+
+            with PROFILE_LOCK:
+                if cfg.profile.is_file():
+                    try:
+                        profile = json.loads(cfg.profile.read_text(encoding="utf-8"))
+                    except Exception:
+                        self._send_json(500, {"error": "Malformed profile.json"})
+                        return
+                else:
+                    profile = {}
+                cache = profile.get("custom_qa_cache")
+                if not isinstance(cache, dict):
+                    cache = {}
+                cache[question] = answer
+                profile["custom_qa_cache"] = cache
+                atomic_write_json(cfg.profile, profile)
+            self._send_json(200, {"ok": True})
+
+    return BridgeHandler
+
+
+def parse_args():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--profile", type=Path, default=None, help="Path to profile.json (defaults to <docs-dir>/profile.json)")
+    ap.add_argument("--docs-dir", type=Path, default=DEFAULT_DATA_DIR, help="Directory with profile.json and <doc_key>.pdf")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("BRIDGE_PORT", "8765")))
+    ap.add_argument("--token-file", type=Path, default=None, help="Path to persist the bridge token")
+    ap.add_argument("--extension-id", default=os.environ.get("ALLOWED_EXTENSION_ID", "").strip(), help="Optionally pin Chrome extension ID")
+    ap.add_argument("--verbose", action="store_true")
+    cfg = ap.parse_args()
+
+    cfg.docs_dir = cfg.docs_dir.expanduser().resolve()
+    cfg.profile = (cfg.profile or (cfg.docs_dir / "profile.json")).expanduser().resolve()
+
+    env_token = os.environ.get("BRIDGE_TOKEN", "").strip()
+    if env_token:
+        cfg.token = env_token
+    else:
+        token_path = (cfg.token_file or (cfg.docs_dir / ".bridge_token")).expanduser()
+        cfg.token = load_or_create_token(token_path)
+    return cfg
+
+
+def main() -> None:
+    cfg = parse_args()
+    cfg.docs_dir.mkdir(parents=True, exist_ok=True)
+    srv = ThreadingHTTPServer(("127.0.0.1", cfg.port), make_handler(cfg))
+    print(f"Bridge listening on http://127.0.0.1:{cfg.port}", flush=True)
+    print(f"Profile path: {cfg.profile}", flush=True)
+    print(f"Docs dir:     {cfg.docs_dir}", flush=True)
+    print(f"Bridge token: {cfg.token}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    print(f"Bridge listening on http://{HOST}:{PORT}")
-    print(f"Data dir:     {DATA_DIR}")
-    print(f"Bridge token: {BRIDGE_TOKEN}")
-    ThreadingHTTPServer((HOST, PORT), BridgeHandler).serve_forever()
+    main()

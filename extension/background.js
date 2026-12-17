@@ -2,13 +2,7 @@ importScripts("lib/profile.js", "lib/db.js");
 
 const DEFAULT_BRIDGE_URL = "http://127.0.0.1:8765";
 
-const ALLOWED_ATS_ORIGINS = new Set([
-  "https://boards.greenhouse.io",
-  "https://job-boards.greenhouse.io",
-  "https://jobs.lever.co",
-  "https://jobs.ashbyhq.com",
-  "https://apply.workable.com"
-]);
+const ALLOWED_ATS_HOST_RE = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|myworkdayjobs\.com|myworkdaysite\.com|smartrecruiters\.com|icims\.com|bamboohr\.com|jobvite\.com|taleo\.net|successfactors\.(com|eu)|recruitee\.com|breezy\.hr|teamtailor\.com|applytojob\.com|dayforcehcm\.com|ultipro\.com|eightfold\.ai|phenompeople\.com|paylocity\.com|comeet\.com|personio\.(de|com)|join\.com|pinpointhq\.com)$/i;
 
 // Unified lock so SAVE_QA, SYNC_BRIDGE_PROFILE, IMPORT_PROFILE, and startup never race
 let profileLock = Promise.resolve();
@@ -43,6 +37,16 @@ function isValidRunToken(tabId, token) {
   return true;
 }
 
+function isAllowedAtsOrigin(origin) {
+  if (!origin) return false;
+  try {
+    const u = new URL(origin);
+    return u.protocol === "https:" && ALLOWED_ATS_HOST_RE.test(u.hostname);
+  } catch (_e) {
+    return false;
+  }
+}
+
 function isAuthorizedFrame(sender) {
   if (!sender || !sender.tab || !sender.tab.url) return false;
   let topOrigin = "";
@@ -54,7 +58,7 @@ function isAuthorizedFrame(sender) {
   if (!/^https?:\/\//i.test(topOrigin)) return false;
   if (sender.frameId === 0) return true;
   const frameOrigin = sender.origin || "";
-  return frameOrigin === topOrigin || ALLOWED_ATS_ORIGINS.has(frameOrigin);
+  return frameOrigin === topOrigin || isAllowedAtsOrigin(frameOrigin);
 }
 
 async function getBridgeConfig() {
@@ -67,8 +71,9 @@ async function getBridgeConfig() {
 
 async function bridgeFetch(path, options = {}, timeoutMs = 1500) {
   const { url, token } = await getBridgeConfig();
+  if (!token) throw new Error("bridge_disabled");
   const headers = new Headers(options.headers || {});
-  if (token) headers.set("X-Bridge-Token", token);
+  headers.set("X-Bridge-Token", token);
   return fetch(`${url}${path}`, {
     ...options,
     headers,
@@ -120,9 +125,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) return false;
+
   (async () => {
     try {
       if (msg.type === "OPEN_HUD") {
+        if (sender.tab) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
         const tabId = msg.tabId;
         if (!tabId) { sendResponse({ ok: false, error: "No active tab" }); return; }
         await injectScripts(tabId);
@@ -204,6 +212,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
         }
 
+        // 3. Optional local bundled/<docKey>.pdf fallback (git-ignored)
+        try {
+          const res = await fetch(chrome.runtime.getURL(`bundled/${docKey}.pdf`));
+          if (res.ok) {
+            const buf = await res.arrayBuffer();
+            sendResponse({ ok: true, filename: `${docKey}.pdf`, base64: arrayBufferToBase64(buf), source: "bundled" });
+            return;
+          }
+        } catch (_err) {
+          // Not bundled
+        }
+
         sendResponse({ ok: false, error: `Document '${docKey}' not uploaded.` });
         return;
       }
@@ -225,6 +245,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "CLEAR_HIGHLIGHTS") {
+        if (sender.tab && sender.frameId !== 0) { sendResponse({ ok: false }); return; }
         const tabId = msg.tabId || sender?.tab?.id;
         if (tabId) {
           await chrome.tabs.sendMessage(tabId, { type: "CLEAR_HIGHLIGHTS" }).catch(() => {});
@@ -234,11 +255,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "BRIDGE_HEALTH") {
+        const { token } = await getBridgeConfig();
+        if (!token) {
+          sendResponse({ online: false, authOk: false, reason: "not_configured" });
+          return;
+        }
         try {
           const res = await bridgeFetch("/health", { method: "GET" }, 1200);
-          sendResponse({ online: res.ok, authOk: res.status !== 401 && res.status !== 403 });
+          sendResponse({
+            online: res.ok,
+            authOk: res.status !== 401 && res.status !== 403,
+            reason: res.status === 401 || res.status === 403 ? "bad_token" : res.ok ? "ok" : "error"
+          });
         } catch (_err) {
-          sendResponse({ online: false, authOk: false });
+          sendResponse({ online: false, authOk: false, reason: "offline" });
         }
         return;
       }
@@ -279,7 +309,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         const normQuestion = IAFProfile.normalizeText(msg.question);
         const answer = String(msg.answer || "").trim();
-        if (IAFProfile.isProtectedQaKey(normQuestion) || !answer || IAFProfile.isSensitiveFieldText(answer)) {
+        if (
+          IAFProfile.isProtectedQaKey(normQuestion) ||
+          !answer ||
+          answer.length > 4000 ||
+          IAFProfile.isSensitiveFieldText(answer)
+        ) {
           sendResponse({ ok: false, error: "Refused to cache sensitive or protected field" });
           return;
         }

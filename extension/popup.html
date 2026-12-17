@@ -34,7 +34,7 @@
 
       <label class="checkbox-row">
         <input type="checkbox" id="toggle-ats-iframes" />
-        <span>Allow embedded ATS iframes (Greenhouse, Lever, Ashby, Workable)</span>
+        <span>Allow embedded ATS iframes (Greenhouse, Lever, Workday, Ashby, ...)</span>
       </label>
     </div>
 
@@ -48,6 +48,7 @@
         <span class="field-label">Active Profile</span>
         <span class="profile-tag" id="profile-summary">Not loaded</span>
       </div>
+      <div id="profile-warn" style="font-size:11px; color:#b45309; margin-bottom:6px; display:none;"></div>
       <div class="btn-row">
         <label class="btn-small file-btn">
           Load JSON
@@ -63,28 +64,28 @@
       <div class="pdf-grid">
         <div class="pdf-item">
           <div class="row-between">
-            <span>Primary Resume: <strong id="status-resume_primary">None</strong></span>
+            <span><span id="label-resume_primary">Primary Resume</span>: <strong id="status-resume_primary">None</strong></span>
             <button class="btn-link" data-del-key="resume_primary">Remove</button>
           </div>
           <input type="file" data-doc-key="resume_primary" accept="application/pdf" />
         </div>
         <div class="pdf-item">
           <div class="row-between">
-            <span>Secondary Resume: <strong id="status-resume_secondary">None</strong></span>
+            <span><span id="label-resume_secondary">Secondary Resume</span>: <strong id="status-resume_secondary">None</strong></span>
             <button class="btn-link" data-del-key="resume_secondary">Remove</button>
           </div>
           <input type="file" data-doc-key="resume_secondary" accept="application/pdf" />
         </div>
         <div class="pdf-item">
           <div class="row-between">
-            <span>Cover / Motivation Letter: <strong id="status-cover_letter">None</strong></span>
+            <span><span id="label-cover_letter">Cover / Motivation Letter</span>: <strong id="status-cover_letter">None</strong></span>
             <button class="btn-link" data-del-key="cover_letter">Remove</button>
           </div>
           <input type="file" data-doc-key="cover_letter" accept="application/pdf" />
         </div>
         <div class="pdf-item">
           <div class="row-between">
-            <span>Transcript: <strong id="status-transcript">None</strong></span>
+            <span><span id="label-transcript">Transcript</span>: <strong id="status-transcript">None</strong></span>
             <button class="btn-link" data-del-key="transcript">Remove</button>
           </div>
           <input type="file" data-doc-key="transcript" accept="application/pdf" />
@@ -104,7 +105,7 @@
     </details>
 
     <div class="policy-footer">
-      Manual Submit Policy: does not click Submit buttons. Review before submitting.
+      Manual Submit Policy: never clicks Submit or ticks checkboxes. Review before submitting.
     </div>
   </div>
   <script src="lib/profile.js"></script>

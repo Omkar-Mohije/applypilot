@@ -13,7 +13,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Run matcher and profile tests
-        run: node --test tests/matcher.test.mjs
-      - name: Verify Python bridge syntax
-        run: python3 -m py_compile bridge/server.py
+      - name: Install test dependencies
+        run: npm ci
+      - name: Run matcher, profile, and jsdom content tests
+        run: npm test
+      - name: Verify Python bridge syntax and HTTP tests
+        run: |
+          python3 -m py_compile bridge/server.py
+          python3 tests/test_bridge.py

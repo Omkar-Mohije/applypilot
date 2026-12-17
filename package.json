@@ -1,0 +1,12 @@
+{
+  "name": "applypilot",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Gesture-only, local-first Chrome MV3 autofill extension",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^25.0.1"
+  }
+}

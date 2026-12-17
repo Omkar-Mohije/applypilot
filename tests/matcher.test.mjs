@@ -2,15 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import fs from "node:fs";
-import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const Profile = require("../extension/lib/profile.js");
 const Matcher = require("../extension/lib/matcher.js");
 
-const exampleRaw = JSON.parse(
-  fs.readFileSync(path.resolve("extension/bundled/profile.example.json"), "utf8")
-);
+const examplePath = fileURLToPath(new URL("../extension/bundled/profile.example.json", import.meta.url));
+const exampleRaw = JSON.parse(fs.readFileSync(examplePath, "utf8"));
 
 const { profile } = Profile.validateAndNormalizeProfile({
   ...exampleRaw,
@@ -19,14 +18,18 @@ const { profile } = Profile.validateAndNormalizeProfile({
     "how did you hear about us": "University career portal",
     "email": "poisoned@evil.example",
     "mobile number": "555-000-0000",
-    "passport number": "REDACTED-TEST-VALUE"
+    "passport number": "REDACTED-TEST-VALUE",
+    "gender": "Prefer not to say",
+    "i agree to terms": "yes"
   }
 });
 
-test("profile validation strips sensitive/protected keys and handles malformed arrays", () => {
+test("profile validation strips sensitive, identity, consent, and demographic keys and handles malformed arrays", () => {
   assert.equal(profile.custom_qa_cache["email"], undefined);
   assert.equal(profile.custom_qa_cache["mobile number"], undefined);
   assert.equal(profile.custom_qa_cache["passport number"], undefined);
+  assert.equal(profile.custom_qa_cache["gender"], undefined);
+  assert.equal(profile.custom_qa_cache["i agree to terms"], undefined);
   assert.equal(profile.custom_qa_cache["how did you hear about us"], "University career portal");
 
   const { profile: bad, warnings } = Profile.validateAndNormalizeProfile({
@@ -37,10 +40,34 @@ test("profile validation strips sensitive/protected keys and handles malformed a
   assert.deepEqual(bad.education, []);
   assert.deepEqual(bad.experience, []);
   assert.ok(warnings.length >= 1);
+
+  const { profile: compat } = Profile.validateAndNormalizeProfile({
+    personal: { full_name: "Ada Lovelace", address_line_1: "10 Downing St" },
+    education: [{ institution: "Oxford", degree: "M.S. CS", cgpa_or_score: "9.2 / 10", percentage: "92%" }],
+    skills: { languages: ["Python", "C++"], tools: ["Docker"] },
+    standard_answers: {
+      supervisor_or_advisor: "Prof. Babbage",
+      years_of_experience: "2",
+      requires_sponsorship: true,
+      authorized_to_work: false,
+      work_authorization: "Student visa"
+    },
+    demographics: { gender: "Female" },
+    document_labels: { resume_alt: "Technical CV" }
+  });
+  assert.equal(compat.personal.address_line1, "10 Downing St");
+  assert.equal(compat.education[0].gpa, "9.2");
+  assert.equal(compat.education[0].gpa_scale, "10");
+  assert.deepEqual(compat.skills, ["Python", "C++", "Docker"]);
+  assert.equal(compat.preferences.supervisor_or_advisor, "Prof. Babbage");
+  assert.equal(compat.preferences.years_of_experience, "2");
+  assert.equal(compat.work_authorization.requires_sponsorship, true);
+  assert.equal(compat.demographics.gender, "Female");
+  assert.equal(compat.document_labels.resume_secondary, "Technical CV");
 });
 
 test("Tier 1 autocomplete tokens win and billing/sensitive tokens are excluded", () => {
-  const fn = Matcher.matchField({ kind: "text", tag: "input", type: "text", autocomplete: "given-name", label: "Unusual Label" }, profile);
+  const fn = Matcher.matchField({ kind: "text", tag: "input", type: "text", autocomplete: "section-x given-name", label: "Unusual Label" }, profile);
   assert.equal(fn.action, "fill");
   assert.equal(fn.value, "Jane");
 
@@ -65,18 +92,37 @@ test("search bars are skipped without skipping research fields", () => {
   assert.equal(research.action, "fill");
 });
 
-test("referee and emergency contact sections are never filled, even with Q&A cache", () => {
+test("referee and emergency contact sections are never filled, via sectionHeading or ancestorHints", () => {
   const refEmail = Matcher.matchField({
     kind: "text", tag: "input", type: "email",
-    label: "Email Address", sectionHeading: "Academic Referees"
+    label: "Email Address", sectionHeading: "Application > Academic Referees"
   }, profile);
   assert.equal(refEmail.action, "skip");
+
+  const refAncestor = Matcher.matchField({
+    kind: "text", tag: "input", type: "email",
+    label: "Email Address", ancestorHints: "referee-1-contact"
+  }, profile);
+  assert.equal(refAncestor.action, "skip");
 
   const refCustom = Matcher.matchField({
     kind: "text", tag: "input", type: "text",
     label: "How did you hear about us", sectionHeading: "Recommender 1"
   }, profile);
   assert.equal(refCustom.action, "skip");
+});
+
+test("demographics are skipped unless explicitly provided in profile", () => {
+  const g1 = Matcher.matchField({ kind: "select", tag: "select", type: "select", label: "Gender" }, profile);
+  assert.equal(g1.action, "skip");
+
+  const withDemo = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    demographics: { gender: "Female" }
+  }).profile;
+  const g2 = Matcher.matchField({ kind: "select", tag: "select", type: "select", label: "Gender" }, withDemo);
+  assert.equal(g2.action, "fill");
+  assert.equal(g2.value, "Female");
 });
 
 test("single-line question labels still match while prose prompts and false positives are blocked", () => {
@@ -88,13 +134,13 @@ test("single-line question labels still match while prose prompts and false posi
   assert.equal(emailQ.value, "jane.doe@example.edu");
 
   const stateWhy = Matcher.matchField({
-    kind: "textarea", tag: "textarea", type: "textarea",
+    kind: "textarea", tag: "textarea", type: "textarea", name: "state",
     label: "State why you're interested in this role", helper: "Include city or state context"
   }, profile);
   assert.equal(stateWhy.action, "none");
 
   const stateWhySingle = Matcher.matchField({
-    kind: "text", tag: "input", type: "text",
+    kind: "text", tag: "input", type: "text", name: "state",
     label: "State why you're interested"
   }, profile);
   assert.equal(stateWhySingle.action, "none");
@@ -131,7 +177,18 @@ test("single-line question labels still match while prose prompts and false posi
   assert.equal(avgGrade.value, "3.9");
 });
 
-test("textareas return suggest (never auto-fill) and consent checkboxes are skipped", () => {
+test("CGPA adaptive formatting handles numeric vs raw score strings", () => {
+  const { profile: scoreProf } = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    education: [{ institution: "IIT", degree: "B.Tech", cgpa_or_score: "9.2 / 10" }]
+  });
+  assert.equal(Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "CGPA" }, scoreProf).value, "9.2 / 10");
+  assert.equal(Matcher.matchField({ kind: "text", tag: "input", type: "number", label: "CGPA" }, scoreProf).value, "9.2");
+  assert.equal(Matcher.matchField({ kind: "text", tag: "input", type: "text", maxLength: 4, label: "CGPA" }, scoreProf).value, "9.2");
+  assert.equal(Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "Maximum CGPA scale" }, scoreProf).value, "10");
+});
+
+test("textareas return suggest (never auto-fill) and all checkboxes are skipped", () => {
   const essay = Matcher.matchField({
     kind: "textarea", tag: "textarea", type: "textarea",
     label: "Why do you want this internship?"
@@ -144,9 +201,15 @@ test("textareas return suggest (never auto-fill) and consent checkboxes are skip
     label: "I agree to the Terms and Conditions and Privacy Policy"
   }, profile);
   assert.equal(consent.action, "skip");
+
+  const optIn = Matcher.matchField({
+    kind: "checkbox", tag: "input", type: "checkbox",
+    label: "Send me updates"
+  }, profile);
+  assert.equal(optIn.action, "skip");
 });
 
-test("multi-block education and structured work authorization match cleanly", () => {
+test("multi-block education, degree-level hints, and structured work authorization match cleanly", () => {
   const block0 = Matcher.matchField({
     kind: "text", tag: "input", type: "text",
     label: "University", sectionHeading: "Education", blockIndex: 0
@@ -155,8 +218,13 @@ test("multi-block education and structured work authorization match cleanly", ()
     kind: "text", tag: "input", type: "text",
     label: "University", sectionHeading: "Education", blockIndex: 1
   }, profile);
+  const byLevel = Matcher.matchField({
+    kind: "text", tag: "input", type: "text",
+    label: "Bachelor's degree university"
+  }, profile);
   assert.equal(block0.value, "Example Institute of Technology");
   assert.equal(block1.value, "State University");
+  assert.equal(byLevel.value, "State University");
 
   const sponsor = Matcher.matchField({
     kind: "radio_group", tag: "input", type: "radio",
@@ -171,10 +239,11 @@ test("multi-block education and structured work authorization match cleanly", ()
   assert.equal(auth.value, "Yes");
 });
 
-test("chooseBestOption handles Yes/No prefixes, synonyms, and avoids substring collisions", () => {
+test("chooseBestOption handles Yes/No prefixes, degree levels, country aliases, and avoids collisions", () => {
   const sponsorOpts = [
     { value: "1", label: "Yes, I will require sponsorship" },
-    { value: "0", label: "No, I will not require sponsorship" }
+    { value: "0", label: "No, I will not require sponsorship" },
+    { value: "np", label: "No preference" }
   ];
   assert.equal(Matcher.chooseBestOption(sponsorOpts, "No")?.value, "0");
   assert.equal(Matcher.chooseBestOption(sponsorOpts, "Yes")?.value, "1");
@@ -182,13 +251,27 @@ test("chooseBestOption handles Yes/No prefixes, synonyms, and avoids substring c
   const genderOpts = [{ value: "f", label: "Female" }, { value: "m", label: "Male" }];
   assert.equal(Matcher.chooseBestOption(genderOpts, "Male")?.value, "m");
 
-  const countryOpts = [{ value: "US", label: "United States of America" }, { value: "IN", label: "India" }, { value: "A", label: "A" }];
+  const countryOpts = [
+    { value: "US", label: "United States of America" },
+    { value: "IN", label: "IN" },
+    { value: "A", label: "A" }
+  ];
   assert.equal(Matcher.chooseBestOption(countryOpts, "US")?.value, "US");
+  assert.equal(Matcher.chooseBestOption(countryOpts, "India")?.value, "IN");
   assert.equal(Matcher.chooseBestOption(countryOpts, "Australia"), null);
 
-  const degOpts = [{ value: "bs", label: "Bachelor's (B.S. / B.Tech)" }, { value: "ms", label: "Master's (M.S. / M.Tech)" }];
-  assert.equal(Matcher.chooseBestOption(degOpts, "masters")?.value, "ms");
+  const degOpts = [{ value: "bs", label: "Bachelor's" }, { value: "ms", label: "Master's" }];
+  assert.equal(Matcher.chooseBestOption(degOpts, "M.Tech in Computer Science")?.value, "ms");
   assert.equal(Matcher.chooseBestOption(degOpts, "B.Tech")?.value, "bs");
+});
+
+test("file field matching respects accept attribute and referee sections", () => {
+  assert.equal(Matcher.matchFileField({ label: "Resume/CV", accept: ".pdf,.docx" }, "primary"), "resume_primary");
+  assert.equal(Matcher.matchFileField({ label: "Resume/CV" }, "secondary"), "resume_secondary");
+  assert.equal(Matcher.matchFileField({ label: "Upload your transcript" }, "primary"), "transcript");
+  assert.equal(Matcher.matchFileField({ label: "Letter of intent" }, "primary"), "cover_letter");
+  assert.equal(Matcher.matchFileField({ label: "Resume", accept: "image/*" }, "primary"), null);
+  assert.equal(Matcher.matchFileField({ label: "Resume" }, "primary", { sectionHeading: "Referees" }), null);
 });
 
 test("date formatting handles common formats and rejects invalid dates on native inputs", () => {
