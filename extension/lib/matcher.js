@@ -5,12 +5,13 @@
   const ProfileLib = typeof require === "function" ? require("./profile.js") : root.IAFProfile;
   const {
     normalizeText,
-    SENSITIVE_FIELD_RE,
+    toIsoCountryCode,
+    isSensitiveFieldText,
+    isProtectedQaKey,
     CONSENT_FIELD_RE,
     DEMOGRAPHIC_RE,
     SCHOOL_LEVEL_RE,
-    OTHER_PERSON_SECTION_RE,
-    isProtectedQaKey
+    OTHER_PERSON_SECTION_RE
   } = ProfileLib;
 
   const EXCLUDED_INPUT_TYPES = new Set([
@@ -21,6 +22,7 @@
   const PROSE_QUESTION_RE = /(\bwhy\b|\bdescribe\b|\bexplain\b|\btell us\b|\bmotivation\b|\bstatement\b|\bsummary\b|\bcover letter\b|\babout yourself\b|\bhow did you\b|\bwhat makes\b|\bplease (?:state|mention|list)\b|\bstate why\b)/i;
   const TARGET_RE = /\b(applying|apply|desired|preferred|interested|target|host|receiving|join|which team|team|position)\b/;
   const JOB_LOC_RE = /\b(job|work|office|preferred|desired|relocat\w*|interview|host|receiving|target|employer|company|university)\b/;
+  const EMPLOYER_RELATION_RE = /\b(previously|ever\s+worked|worked\s+(?:here|for|at|with)|employed\s+(?:here|by|at)|former\s+employee|current\s+employee|know\s+anyone|relative|family\s+member|referred\s+by|referral)\b/i;
 
   const MONTHS = {
     jan: "01", january: "01", feb: "02", february: "02", mar: "03", march: "03",
@@ -42,6 +44,46 @@
     netherlands: ["nl", "nld", "holland"],
     japan: ["jp", "jpn"]
   };
+
+  // Multi-word and unambiguous country names (case-insensitive) + uppercase ISO-2 codes (case-sensitive)
+  const NAMED_COUNTRY_PATTERNS = [
+    [/\b(?:united states of america|united states|u\.s\.a\.|u\.s\.|usa)\b/i, "US"],
+    [/\b(?:united kingdom|great britain|england|scotland|wales)\b/i, "GB"],
+    [/\b(?:republic of india|india|bharat)\b/i, "IN"],
+    [/\b(?:germany|deutschland)\b/i, "DE"],
+    [/\b(?:switzerland|schweiz|suisse)\b/i, "CH"],
+    [/\bcanada\b/i, "CA"],
+    [/\baustralia\b/i, "AU"],
+    [/\bsingapore\b/i, "SG"],
+    [/\bfrance\b/i, "FR"],
+    [/\b(?:the netherlands|netherlands|holland)\b/i, "NL"],
+    [/\bjapan\b/i, "JP"],
+    [/\bireland\b/i, "IE"],
+    [/\bsweden\b/i, "SE"],
+    [/\bnorway\b/i, "NO"],
+    [/\bdenmark\b/i, "DK"],
+    [/\bfinland\b/i, "FI"],
+    [/\bitaly\b/i, "IT"],
+    [/\bspain\b/i, "ES"],
+    [/\baustria\b/i, "AT"],
+    [/\bbelgium\b/i, "BE"],
+    [/\bportugal\b/i, "PT"],
+    [/\bpoland\b/i, "PL"],
+    [/\b(?:czech republic|czechia)\b/i, "CZ"],
+    [/\bnew zealand\b/i, "NZ"],
+    [/\b(?:south korea|republic of korea)\b/i, "KR"],
+    [/\b(?:united arab emirates|uae)\b/i, "AE"],
+    [/\bisrael\b/i, "IL"],
+    [/\bbrazil\b/i, "BR"],
+    [/\bmexico\b/i, "MX"],
+    [/\bchina\b/i, "CN"]
+  ];
+
+  const UPPERCASE_ISO_CODES = new Set([
+    "IN", "US", "UK", "GB", "DE", "CH", "CA", "AU", "SG", "FR", "NL", "JP",
+    "IE", "SE", "NO", "DK", "FI", "IT", "ES", "AT", "BE", "PT", "PL", "CZ",
+    "NZ", "KR", "AE", "IL", "BR", "MX", "CN"
+  ]);
 
   const SYNONYM_GROUPS = [
     ["yes", "y", "true", "i am", "i do", "authorized", "authorised"],
@@ -107,6 +149,53 @@
     return null;
   }
 
+  function extractCountryCodes(rawText) {
+    const text = String(rawText || "");
+    if (!text.trim()) return [];
+    const found = new Set();
+
+    for (const [re, code] of NAMED_COUNTRY_PATTERNS) {
+      if (re.test(text)) found.add(code);
+    }
+
+    // Match standalone uppercase ISO-2 codes (e.g. "US", "IN", "UK", "DE") so lowercase "in" or "us" never triggers.
+    const isoMatches = text.match(/\b[A-Z]{2}\b/g) || [];
+    for (const tok of isoMatches) {
+      if (UPPERCASE_ISO_CODES.has(tok)) {
+        found.add(toIsoCountryCode(tok));
+      }
+    }
+
+    return Array.from(found).filter(Boolean);
+  }
+
+  function detectWorkAuthJurisdiction(field, ctx = {}) {
+    const fieldText = [field.label, field.ariaLabel, field.helper].filter(Boolean).join(" ");
+    const ctxText = [ctx.sectionHeading || field.sectionHeading, ctx.formCountry].filter(Boolean).join(" ");
+
+    const labelCountries = extractCountryCodes(fieldText);
+    const ctxCountries = extractCountryCodes(ctxText);
+
+    // Ambiguous / multi-country question
+    if (labelCountries.length > 1) return null;
+
+    if (labelCountries.length === 1) {
+      const target = labelCountries[0];
+      if (ctxCountries.length >= 1 && !ctxCountries.includes(target)) {
+        // Contradictory jurisdiction between section/form context and field label
+        return null;
+      }
+      return target;
+    }
+
+    if (ctxCountries.length === 1) {
+      return ctxCountries[0];
+    }
+
+    // Unclear or multiple countries in context -> manual completion
+    return null;
+  }
+
   function degreeLevel(s) {
     const n = normalizeText(s);
     if (!n) return null;
@@ -163,7 +252,7 @@
     if (field.role === "searchbox" || field.inSearchContainer) return true;
 
     const primaryText = [field.label, field.ariaLabel, field.placeholder, field.name, field.id].join(" ");
-    if (SENSITIVE_FIELD_RE.test(primaryText)) return true;
+    if (isSensitiveFieldText(primaryText, { type, autocomplete: ac })) return true;
 
     const labelOrPlaceholder = [field.label, field.ariaLabel, field.placeholder].join(" ");
     if (/\bsearch\b/i.test(labelOrPlaceholder) && !/\bresearch\b/i.test(labelOrPlaceholder)) {
@@ -187,17 +276,29 @@
     const edus = Array.isArray(profile.education) ? profile.education : [];
     if (!edus.length) return {};
     if (edus.length > 1) {
-      const hint = `${primaryText} ${sectionNorm}`;
-      const lvl = degreeLevel(hint);
-      if (lvl) {
-        const byLevel = edus.find((e) => degreeLevel(e.degree_level || e.degree) === lvl);
-        if (byLevel) return byLevel;
+      const fieldLevel = degreeLevel(primaryText);
+      if (fieldLevel) {
+        const byFieldLevel = edus.find((e) => degreeLevel(e.degree_level || e.degree) === fieldLevel);
+        if (byFieldLevel) return byFieldLevel;
       }
-      if (/\b(completed|previous|bachelor|undergrad|undergraduate)\b/i.test(hint)) {
-        return edus.find((e) => /completed/i.test(e.status || "")) || edus[1];
+      if (/\b(current|ongoing|in progress|pursuing)\b/i.test(primaryText)) {
+        const currentEdu = edus.find((e) => /\b(in progress|current|pursuing)\b/i.test(e.status || ""));
+        if (currentEdu) return currentEdu;
+      }
+      if (/\b(completed|previous|prior|undergrad|undergraduate)\b/i.test(primaryText)) {
+        const prevEdu = edus.find((e) => /completed/i.test(e.status || ""));
+        if (prevEdu) return prevEdu;
       }
       if (typeof blockIndex === "number" && blockIndex > 0 && edus[blockIndex]) {
         return edus[blockIndex];
+      }
+      const sectionLevel = degreeLevel(sectionNorm);
+      if (sectionLevel) {
+        const bySectionLevel = edus.find((e) => degreeLevel(e.degree_level || e.degree) === sectionLevel);
+        if (bySectionLevel) return bySectionLevel;
+      }
+      if (/\b(completed|previous|prior|undergrad|undergraduate)\b/i.test(sectionNorm)) {
+        return edus.find((e) => /completed/i.test(e.status || "")) || edus[1];
       }
     }
     return edus[0];
@@ -352,10 +453,12 @@
     const pref = profile.preferences || {};
     const inputType = (field.type || "text").toLowerCase();
 
+    const yesNoQ = /\?|^(are|do|will|have|can|is) you\b/i.test(rawLabel.trim()) || /^(are|do|will|have|can|is) you\b/i.test(primary);
     const openQuestion = PROSE_QUESTION_RE.test(rawLabel) && !/^(are|do|will|have|can|is) you\b/i.test(primary);
     const inEdu = /\b(education|academic|qualification|degree|university|study|studies|schooling)\b/.test(`${sectionNorm} ${primary}`);
     const inExp = /\b(experience|employment|work history|employer|company|job)\b/.test(`${sectionNorm} ${primary}`);
     const targeting = TARGET_RE.test(primary);
+    const employerRelationQ = EMPLOYER_RELATION_RE.test(rawLabel);
 
     if (!isTextarea && !openQuestion) {
       // Personal identity
@@ -391,7 +494,9 @@
       }
 
       // Address / Residence (exclude job/office/birth/host locations)
-      const isNonResidentialPlace = /\b(birth|passport|host|receiving|job|work|office|preferred|desired|relocat\w*|target|employer|company|university|interview)\b/.test(primary);
+      const isNonResidentialPlace =
+        /\b(birth|passport|host|receiving|job|work|office|preferred|desired|relocat\w*|target|employer|company|university|interview)\b/.test(primary) ||
+        /\b(job location|work location|preferred location|office location)\b/.test(sectionNorm);
       if (!isNonResidentialPlace) {
         if (hasKeyword(matchText, ["address line 2", "address 2", "apartment", "suite", "unit"])) {
           return { action: "fill", value: validStr(p.address_line2), source: "personal.address_line2" };
@@ -418,7 +523,7 @@
         if (hasKeyword(matchText, ["state", "province", "state province", "region"])) {
           return { action: "fill", value: validStr(p.state), source: "personal.state" };
         }
-        if (hasKeyword(matchText, ["postal", "postal code", "zip", "zip code", "zipcode", "pin code", "pincode"])) {
+        if (hasKeyword(matchText, ["postal", "postal code", "postal pin", "zip", "zip code", "zipcode", "pin code", "pincode"])) {
           return { action: "fill", value: validStr(p.postal_code), source: "personal.postal_code" };
         }
       }
@@ -451,17 +556,17 @@
         }
       }
 
-      // Scoped dates (Education vs Experience)
+      // Scoped dates (Education vs Experience — ambiguous combined contexts do not guess)
       if (hasKeyword(matchText, ["expected graduation", "graduation date"]) || (inEdu && !inExp && hasKeyword(matchText, ["end date", "completion date"]))) {
         return { action: "fill", value: validStr(formatDateForInput(edu.end_date, inputType)), source: "education.end_date" };
       }
       if (inEdu && !inExp && hasKeyword(matchText, ["start date", "from date"])) {
         return { action: "fill", value: validStr(formatDateForInput(edu.start_date, inputType)), source: "education.start_date" };
       }
-      if (inExp && hasKeyword(matchText, ["start date", "from date"])) {
+      if (inExp && !inEdu && hasKeyword(matchText, ["start date", "from date"])) {
         return { action: "fill", value: validStr(formatDateForInput(exp.start_date, inputType)), source: "experience.start_date" };
       }
-      if (inExp && hasKeyword(matchText, ["end date", "to date"])) {
+      if (inExp && !inEdu && hasKeyword(matchText, ["end date", "to date"])) {
         return { action: "fill", value: validStr(formatDateForInput(exp.end_date, inputType)), source: "experience.end_date" };
       }
 
@@ -474,12 +579,14 @@
         }
       }
 
-      // Experience & Skills (single-line only)
-      if (!targeting && hasKeyword(matchText, ["current employer", "current company", "company name", "employer", "organization", "organisation"])) {
-        return { action: "fill", value: validStr(exp.company), source: "experience.company" };
-      }
-      if (!targeting && hasKeyword(matchText, ["job title", "current title", "current role", "current position"])) {
-        return { action: "fill", value: validStr(exp.role), source: "experience.role" };
+      // Experience & Skills (single-line only; block employer-relation/previous-employee questions)
+      if (!targeting && !employerRelationQ && !yesNoQ) {
+        if (hasKeyword(matchText, ["current employer", "current company", "company name", "employer", "organization", "organisation"])) {
+          return { action: "fill", value: validStr(exp.company), source: "experience.company" };
+        }
+        if (hasKeyword(matchText, ["job title", "current title", "current role", "current position"])) {
+          return { action: "fill", value: validStr(exp.role), source: "experience.role" };
+        }
       }
       if (wordCount <= 6 && (hasKeyword(matchText, ["technical skills", "programming languages", "tech stack"]) || matchText === "skills")) {
         const list = Array.isArray(profile.skills) ? profile.skills : [];
@@ -490,7 +597,7 @@
       }
     }
 
-    // Structured Work Authorization, Notice Period & Preferences
+    // Structured Preferences
     if (hasKeyword(matchText, ["research interest", "research interests", "research area", "research areas", "area of interest", "areas of interest", "topics of interest"])) {
       const val = validStr(pref.research_interests);
       if (val) return { action: isTextarea ? "suggest" : "fill", value: val, source: "preferences.research_interests" };
@@ -509,16 +616,29 @@
       return { action: "fill", value: validStr(wa.salary_expectation), source: "work_authorization.salary_expectation" };
     }
 
-    const yesNoQ = /\?|^(are|do|will|have|can|is) you\b/i.test(rawLabel.trim()) || /^(are|do|will|have|can|is) you\b/i.test(primary);
-    if (hasKeyword(matchText, ["sponsorship", "visa sponsorship", "require sponsorship", "need sponsorship", "sponsor"])) {
-      const yn = toYesNo(wa.requires_sponsorship);
-      if (yn) return { action: "fill", value: yn, source: "work_authorization.requires_sponsorship" };
-    }
-    if (hasKeyword(matchText, ["work authorization", "work authorisation", "authorized to work", "authorised to work", "eligible to work", "legally authorized", "legally authorised", "right to work"])) {
-      const yn = toYesNo(wa.authorized_to_work);
-      if (yesNoQ && yn) return { action: "fill", value: yn, source: "work_authorization.authorized_to_work" };
-      const val = validStr(wa.work_authorization) || yn;
-      if (val) return { action: "fill", value: val, source: "work_authorization.authorized_to_work" };
+    // Jurisdiction-aware Work Authorization & Visa Sponsorship (never assumes unscoped legacy booleans)
+    const isSponsorshipQ = hasKeyword(matchText, ["sponsorship", "visa sponsorship", "require sponsorship", "need sponsorship", "sponsor"]);
+    const isWorkAuthQ = hasKeyword(matchText, ["work authorization", "work authorisation", "authorized to work", "authorised to work", "eligible to work", "legally authorized", "legally authorised", "right to work"]);
+    if (isSponsorshipQ || isWorkAuthQ) {
+      const countryCode = detectWorkAuthJurisdiction(field, ctx);
+      if (!countryCode) {
+        return { action: "none", value: null, source: "work_auth_manual" };
+      }
+      const countryEntry = wa.by_country && wa.by_country[countryCode];
+      if (!countryEntry) {
+        return { action: "none", value: null, source: "work_auth_manual" };
+      }
+      if (isSponsorshipQ) {
+        const yn = toYesNo(countryEntry.requires_sponsorship);
+        if (yn) return { action: "fill", value: yn, source: `work_authorization.by_country.${countryCode}.requires_sponsorship` };
+      }
+      if (isWorkAuthQ) {
+        const yn = toYesNo(countryEntry.authorized_to_work);
+        if (yesNoQ && yn) return { action: "fill", value: yn, source: `work_authorization.by_country.${countryCode}.authorized_to_work` };
+        const val = validStr(countryEntry.work_authorization) || yn;
+        if (val) return { action: "fill", value: val, source: `work_authorization.by_country.${countryCode}.authorized_to_work` };
+      }
+      return { action: "none", value: null, source: "work_auth_manual" };
     }
 
     return { action: "none", value: null, source: "" };
@@ -529,17 +649,21 @@
     if (decision.action === "skip" || (decision.action !== "none" && decision.value !== null)) {
       return decision;
     }
-    if (decision.source === "school_guard" || decision.source === "grade_min") {
+    if (
+      decision.source === "school_guard" ||
+      decision.source === "grade_min" ||
+      decision.source === "work_auth_manual"
+    ) {
       return { action: "none", value: null, source: "" };
     }
 
-    // Tier 2: Custom Q&A cache (never auto-fills textareas, checkboxes, or long answers)
+    // Tier 2: Custom Q&A cache (never auto-fills textareas or long answers, never retrieves protected/legal/sensitive keys)
     const qaLabel = field.label || field.ariaLabel || field.placeholder || "";
     const normLabel = normalizeText(qaLabel);
     const qaCache = profile.custom_qa_cache || {};
     if (normLabel && field.kind !== "checkbox" && !isProtectedQaKey(normLabel)) {
       const cachedVal = validStr(qaCache[normLabel]);
-      if (cachedVal) {
+      if (cachedVal && !isSensitiveFieldText(cachedVal) && !CONSENT_FIELD_RE.test(cachedVal)) {
         if (field.tag === "textarea" || cachedVal.length > 120) {
           return { action: "suggest", value: cachedVal, source: "custom_qa_cache" };
         }
@@ -628,10 +752,13 @@
 
   const api = {
     QUESTION_HINT_RE,
+    PROSE_QUESTION_RE,
     isExcludedControl,
     formatDateForInput,
     degreeLevel,
     countryCanon,
+    extractCountryCodes,
+    detectWorkAuthJurisdiction,
     matchFileField,
     matchField,
     chooseBestOption

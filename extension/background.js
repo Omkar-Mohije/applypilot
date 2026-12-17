@@ -1,8 +1,13 @@
-importScripts("lib/profile.js", "lib/db.js");
+importScripts("lib/profile.js", "lib/permissions.js", "lib/db.js");
 
-const DEFAULT_BRIDGE_URL = "http://127.0.0.1:8765";
-
-const ALLOWED_ATS_HOST_RE = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|myworkdayjobs\.com|myworkdaysite\.com|smartrecruiters\.com|icims\.com|bamboohr\.com|jobvite\.com|taleo\.net|successfactors\.(com|eu)|recruitee\.com|breezy\.hr|teamtailor\.com|applytojob\.com|dayforcehcm\.com|ultipro\.com|eightfold\.ai|phenompeople\.com|paylocity\.com|comeet\.com|personio\.(de|com)|join\.com|pinpointhq\.com)$/i;
+const CONTENT_SCRIPT_FILES = [
+  "lib/profile.js",
+  "lib/permissions.js",
+  "lib/matcher.js",
+  "lib/dom_context.js",
+  "lib/hud.js",
+  "content.js"
+];
 
 // Unified lock so SAVE_QA, SYNC_BRIDGE_PROFILE, IMPORT_PROFILE, and startup never race
 let profileLock = Promise.resolve();
@@ -12,7 +17,7 @@ function withProfileLock(fn) {
   return result;
 }
 
-// Short-lived gesture tokens: tabId -> { runId, runToken, expiresAt }
+// Short-lived gesture tokens: tabId -> { runId, runToken, expiresAt, qaExpiresAt, registeredFrames, frameRegistrations, consumedQaKeys }
 const activeRunTokens = new Map();
 let globalRunCounter = 0;
 
@@ -21,30 +26,39 @@ function mintRunToken(tabId) {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   const runToken = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  const entry = { runId: globalRunCounter, runToken, expiresAt: Date.now() + 15000 };
+  const now = Date.now();
+  const entry = {
+    runId: globalRunCounter,
+    runToken,
+    expiresAt: now + 15000,
+    qaExpiresAt: now + 10 * 60 * 1000,
+    registeredFrames: new Set(),
+    frameRegistrations: new Map(),
+    consumedQaKeys: new Set()
+  };
   activeRunTokens.set(tabId, entry);
   return entry;
 }
 
-function isValidRunToken(tabId, token) {
-  if (!tabId || !token) return false;
+function getValidRunEntry(tabId, token, allowQaWindow = false) {
+  if (!tabId || !token) return null;
   const entry = activeRunTokens.get(tabId);
-  if (!entry || entry.runToken !== token) return false;
-  if (Date.now() > entry.expiresAt) {
-    activeRunTokens.delete(tabId);
-    return false;
+  if (!entry || entry.runToken !== token) return null;
+  const deadline = allowQaWindow ? entry.qaExpiresAt : entry.expiresAt;
+  if (Date.now() > deadline) {
+    if (Date.now() > entry.qaExpiresAt) activeRunTokens.delete(tabId);
+    return null;
   }
-  return true;
+  return entry;
 }
 
-function isAllowedAtsOrigin(origin) {
-  if (!origin) return false;
-  try {
-    const u = new URL(origin);
-    return u.protocol === "https:" && ALLOWED_ATS_HOST_RE.test(u.hostname);
-  } catch (_e) {
-    return false;
-  }
+function isExtensionPageSender(sender) {
+  const extPrefix = chrome.runtime.getURL("");
+  return (
+    sender?.id === chrome.runtime.id &&
+    typeof sender.url === "string" &&
+    sender.url.startsWith(extPrefix)
+  );
 }
 
 function isAuthorizedFrame(sender) {
@@ -58,23 +72,30 @@ function isAuthorizedFrame(sender) {
   if (!/^https?:\/\//i.test(topOrigin)) return false;
   if (sender.frameId === 0) return true;
   const frameOrigin = sender.origin || "";
-  return frameOrigin === topOrigin || isAllowedAtsOrigin(frameOrigin);
+  return frameOrigin === topOrigin || IAFPermissions.isAllowedAtsOrigin(frameOrigin);
 }
 
 async function getBridgeConfig() {
   const { bridgeUrl, bridgeToken } = await chrome.storage.local.get(["bridgeUrl", "bridgeToken"]);
+  const check = IAFPermissions.validateBridgeUrl(bridgeUrl);
+  if (!check.ok) {
+    return { valid: false, error: check.error, url: "", token: "" };
+  }
   return {
-    url: (bridgeUrl || DEFAULT_BRIDGE_URL).replace(/\/+$/, ""),
+    valid: true,
+    url: check.url,
+    originPattern: check.originPattern,
     token: (bridgeToken || "").trim()
   };
 }
 
 async function bridgeFetch(path, options = {}, timeoutMs = 1500) {
-  const { url, token } = await getBridgeConfig();
-  if (!token) throw new Error("bridge_disabled");
+  const cfg = await getBridgeConfig();
+  if (!cfg.valid) throw new Error(cfg.error || "Invalid bridge URL");
+  if (!cfg.token) throw new Error("bridge_disabled");
   const headers = new Headers(options.headers || {});
-  headers.set("X-Bridge-Token", token);
-  return fetch(`${url}${path}`, {
+  headers.set("X-Bridge-Token", cfg.token);
+  return fetch(`${cfg.url}${path}`, {
     ...options,
     headers,
     signal: AbortSignal.timeout(timeoutMs)
@@ -102,12 +123,13 @@ async function injectScripts(tabId) {
   }
   await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
-    files: ["lib/profile.js", "lib/matcher.js", "content.js"]
+    files: CONTENT_SCRIPT_FILES
   });
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  withProfileLock(async () => {
+async function startupTasks() {
+  await IAFDb.migrateLegacyDocs().catch(() => {});
+  await withProfileLock(async () => {
     const data = await chrome.storage.local.get(["resumeChoice", "skipFilled", "profile"]);
     await chrome.storage.local.set({
       resumeChoice: data.resumeChoice || "primary",
@@ -118,10 +140,24 @@ chrome.runtime.onInstalled.addListener(() => {
       await chrome.storage.local.set({ profile });
     }
   }).catch(() => {});
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  startupTasks();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  IAFDb.migrateLegacyDocs().catch(() => {});
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   activeRunTokens.delete(tabId);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.url) {
+    activeRunTokens.delete(tabId);
+  }
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -130,7 +166,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
       if (msg.type === "OPEN_HUD") {
-        if (sender.tab) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
         const tabId = msg.tabId;
         if (!tabId) { sendResponse({ ok: false, error: "No active tab" }); return; }
         await injectScripts(tabId);
@@ -139,18 +175,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
 
+      if (msg.type === "DETECT_TAB_ATS") {
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
+        const tabId = msg.tabId;
+        if (!tabId) { sendResponse({ ok: false, origins: [] }); return; }
+        await injectScripts(tabId);
+        const res = await chrome.tabs.sendMessage(tabId, { type: "DETECT_ATS_IFRAMES" }, { frameId: 0 }).catch(() => null);
+        sendResponse({ ok: true, origins: res?.origins || [] });
+        return;
+      }
+
       if (msg.type === "START_AUTOFILL") {
-        const tabId = msg.tabId || sender?.tab?.id;
-        if (sender?.tab && sender.frameId !== 0) {
-          sendResponse({ ok: false, error: "Only top-frame HUD can start autofill" });
+        if (!isExtensionPageSender(sender) && (!sender?.tab || sender.frameId !== 0 || !isAuthorizedFrame(sender))) {
+          sendResponse({ ok: false, error: "Only top-frame HUD or extension popup can start autofill" });
           return;
         }
+        const tabId = isExtensionPageSender(sender) ? msg.tabId : sender.tab.id;
         if (!tabId) { sendResponse({ ok: false, error: "No active tab" }); return; }
         if (msg.injectFirst) {
           await injectScripts(tabId);
         }
         const { runId, runToken } = mintRunToken(tabId);
-        // Prepare top frame BEFORE broadcasting so early iframe reports are never cleared
         await chrome.tabs.sendMessage(tabId, { type: "PREPARE_RUN", runId }, { frameId: 0 }).catch(() => {});
         await chrome.tabs.sendMessage(tabId, { type: "RUN_AUTOFILL_FRAME", runId, runToken }).catch(() => {});
         sendResponse({ ok: true, runId });
@@ -159,7 +204,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       if (msg.type === "GET_RUN_PROFILE") {
         const tabId = sender?.tab?.id;
-        if (!isAuthorizedFrame(sender) || !isValidRunToken(tabId, msg.runToken)) {
+        if (!isAuthorizedFrame(sender) || !getValidRunEntry(tabId, msg.runToken, false)) {
           sendResponse({ ok: false, error: "Unauthorized frame or expired gesture token" });
           return;
         }
@@ -177,9 +222,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
 
+      if (msg.type === "REGISTER_UNANSWERED") {
+        const tabId = sender?.tab?.id;
+        const entry = getValidRunEntry(tabId, msg.runToken, false);
+        if (!isAuthorizedFrame(sender) || !entry) {
+          sendResponse({ ok: false, error: "Unauthorized or expired run token" });
+          return;
+        }
+        const frameToken = String(msg.frameToken || "").trim();
+        if (!frameToken || frameToken.length > 32) {
+          sendResponse({ ok: false, error: "Invalid frame token" });
+          return;
+        }
+        if (entry.registeredFrames.has(sender.frameId) || entry.frameRegistrations.has(frameToken)) {
+          sendResponse({ ok: false, error: "Duplicate unanswered-field registration" });
+          return;
+        }
+        const itemsMap = new Map();
+        const rawItems = Array.isArray(msg.items) ? msg.items.slice(0, 100) : [];
+        for (const it of rawItems) {
+          const elId = String(it?.elId || "").trim();
+          const normQ = IAFProfile.normalizeText(it?.question);
+          if (!elId || elId.length > 32 || !normQ || IAFProfile.isProtectedQaKey(normQ)) continue;
+          itemsMap.set(elId, normQ);
+        }
+        entry.registeredFrames.add(sender.frameId);
+        entry.frameRegistrations.set(frameToken, { frameId: sender.frameId, items: itemsMap });
+        sendResponse({ ok: true, count: itemsMap.size });
+        return;
+      }
+
       if (msg.type === "FETCH_DOC") {
         const tabId = sender?.tab?.id;
-        if (!isAuthorizedFrame(sender) || !isValidRunToken(tabId, msg.runToken)) {
+        if (!isAuthorizedFrame(sender) || !getValidRunEntry(tabId, msg.runToken, false)) {
           sendResponse({ ok: false, error: "Unauthorized frame or expired gesture token" });
           return;
         }
@@ -191,21 +266,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         // 1. IndexedDB uploaded document
         const idbDoc = await IAFDb.getDoc(docKey);
-        if (idbDoc && idbDoc.buffer) {
+        if (idbDoc && idbDoc.buffer && IAFProfile.isValidPdfBytes(idbDoc.buffer)) {
           sendResponse({ ok: true, filename: idbDoc.filename, base64: arrayBufferToBase64(idbDoc.buffer), source: "indexeddb" });
           return;
         }
 
         // 2. Optional authenticated local bridge
-        const { token } = await getBridgeConfig();
-        if (token) {
+        const cfg = await getBridgeConfig();
+        if (cfg.valid && cfg.token) {
           try {
             const res = await bridgeFetch(`/document/${encodeURIComponent(docKey)}`, { method: "GET" }, 2000);
             if (res.ok) {
               const buf = await res.arrayBuffer();
-              const filename = res.headers.get("X-Filename") || `${docKey}.pdf`;
-              sendResponse({ ok: true, filename, base64: arrayBufferToBase64(buf), source: "bridge" });
-              return;
+              if (IAFProfile.isValidPdfBytes(buf)) {
+                const filename = res.headers.get("X-Filename") || `${docKey}.pdf`;
+                sendResponse({ ok: true, filename, base64: arrayBufferToBase64(buf), source: "bridge" });
+                return;
+              }
             }
           } catch (_err) {
             // Bridge offline
@@ -217,8 +294,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const res = await fetch(chrome.runtime.getURL(`bundled/${docKey}.pdf`));
           if (res.ok) {
             const buf = await res.arrayBuffer();
-            sendResponse({ ok: true, filename: `${docKey}.pdf`, base64: arrayBufferToBase64(buf), source: "bundled" });
-            return;
+            if (IAFProfile.isValidPdfBytes(buf)) {
+              sendResponse({ ok: true, filename: `${docKey}.pdf`, base64: arrayBufferToBase64(buf), source: "bundled" });
+              return;
+            }
           }
         } catch (_err) {
           // Not bundled
@@ -255,8 +334,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "BRIDGE_HEALTH") {
-        const { token } = await getBridgeConfig();
-        if (!token) {
+        const cfg = await getBridgeConfig();
+        if (!cfg.valid) {
+          sendResponse({ online: false, authOk: false, reason: "invalid_url" });
+          return;
+        }
+        if (!cfg.token) {
           sendResponse({ online: false, authOk: false, reason: "not_configured" });
           return;
         }
@@ -274,6 +357,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "IMPORT_PROFILE") {
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
         const result = await withProfileLock(async () => {
           const { profile, warnings } = IAFProfile.validateAndNormalizeProfile(msg.rawProfile);
           await chrome.storage.local.set({ profile });
@@ -284,6 +368,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "SYNC_BRIDGE_PROFILE") {
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
         const result = await withProfileLock(async () => {
           const res = await bridgeFetch("/profile", { method: "GET" }, 1500);
           if (!res.ok) {
@@ -303,21 +388,50 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "SAVE_QA") {
-        if (sender?.tab && !isAuthorizedFrame(sender)) {
-          sendResponse({ ok: false, error: "Unauthorized frame" });
+        const tabId = sender?.tab?.id;
+        if (!sender?.tab || !isAuthorizedFrame(sender)) {
+          sendResponse({ ok: false, error: "Unauthorized caller or frame" });
           return;
         }
+        const entry = getValidRunEntry(tabId, msg.runToken, true);
+        if (!entry) {
+          sendResponse({ ok: false, error: "Expired or invalid run token" });
+          return;
+        }
+        const frameToken = String(msg.frameToken || "").trim();
+        const elId = String(msg.elId || "").trim();
         const normQuestion = IAFProfile.normalizeText(msg.question);
         const answer = String(msg.answer || "").trim();
+
+        const reg = entry.frameRegistrations.get(frameToken);
+        if (!reg || (sender.frameId !== 0 && sender.frameId !== reg.frameId)) {
+          sendResponse({ ok: false, error: "Unregistered frame for Q&A write" });
+          return;
+        }
+        if (!elId || reg.items.get(elId) !== normQuestion) {
+          sendResponse({ ok: false, error: "Field was not registered as unanswered in this run" });
+          return;
+        }
+        const consumeKey = `${frameToken}:${elId}`;
+        if (entry.consumedQaKeys.has(consumeKey)) {
+          sendResponse({ ok: false, error: "Replayed Q&A cache write rejected" });
+          return;
+        }
+
         if (
           IAFProfile.isProtectedQaKey(normQuestion) ||
           !answer ||
           answer.length > 4000 ||
-          IAFProfile.isSensitiveFieldText(answer)
+          IAFProfile.isSensitiveFieldText(answer) ||
+          IAFProfile.CONSENT_FIELD_RE.test(answer)
         ) {
           sendResponse({ ok: false, error: "Refused to cache sensitive or protected field" });
           return;
         }
+
+        // Consume immediately to prevent duplicate / replayed writes
+        entry.consumedQaKeys.add(consumeKey);
+        reg.items.delete(elId);
 
         const result = await withProfileLock(async () => {
           const { profile } = await chrome.storage.local.get("profile");
@@ -329,8 +443,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           await chrome.storage.local.set({ profile });
 
           let syncedToDisk = false;
-          const { token } = await getBridgeConfig();
-          if (token) {
+          const cfg = await getBridgeConfig();
+          if (cfg.valid && cfg.token) {
             try {
               const res = await bridgeFetch(
                 "/qa-cache",

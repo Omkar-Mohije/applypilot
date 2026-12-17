@@ -4,12 +4,12 @@
 Security controls:
 - Binds strictly to 127.0.0.1; Host header must be 127.0.0.1/localhost (blocks DNS rebinding)
 - Sends NO CORS headers and rejects OPTIONS with 403
-- Requires X-Bridge-Token (or X-IAF-Token) header (constant-time compare)
+- Requires X-Bridge-Token (or intentional legacy X-IAF-Token) header (constant-time compare)
 - Rejects unexpected Origin headers (only chrome-extension:// allowed, optionally pinned)
 - Enforces Content-Type: application/json on POST (blocks text/plain CSRF) + size limit
-- Strict docKey allowlist (no path traversal)
-- Blocks sensitive, identity, consent, and demographic keys from /qa-cache
-- Thread-safe atomic writes to profile.json
+- Strict docKey allowlist (no path traversal) + 8 MB cap + %PDF- signature validation
+- Blocks sensitive, identity, consent, demographic, legal, and work-authorization keys from /qa-cache
+- Thread-safe atomic writes to profile.json without leaking filesystem paths in errors
 """
 
 import argparse
@@ -26,6 +26,7 @@ from urllib.parse import urlparse
 
 DEFAULT_DATA_DIR = Path(os.environ.get("BRIDGE_DATA_DIR", Path(__file__).parent / "data")).resolve()
 MAX_BODY = 20_000
+MAX_DOC_BYTES = 8 * 1024 * 1024
 
 ALLOWED_DOCS = {
     "resume_primary": ["resume_primary.pdf"],
@@ -35,25 +36,38 @@ ALLOWED_DOCS = {
 }
 
 PROTECTED_RE = re.compile(
-    r"\b(password|passwd|passcode|otp|one[- ]?time|verification\s+code|2fa|mfa|security\s+code|captcha|"
+    r"\b(password|passwd|passcode|pin|otp|one[- ]?time|verification\s+code|2fa|mfa|security\s+code|captcha|"
     r"cvv|cvc|csc|card\s+number|credit\s+card|debit\s+card|iban|swift|routing\s+number|account\s+number|"
-    r"ifsc|upi|atm\s+pin|ssn|social\s+security|passport|aadhaa?r|pan\s+number|pan\s+card|tax\s+id|"
-    r"national\s+id|government\s+id|driver'?s?\s+licen[cs]e|terms|consent|privacy\s+policy|gdpr|declaration|"
-    r"first\s+name|last\s+name|full\s+name|given\s+name|family\s+name|surname|name|"
-    r"email|e-?mail|phone|mobile|telephone|whatsapp|address|street|city|postal|zip|zipcode|pincode|"
-    r"country|nationality|citizenship|date\s+of\s+birth|dob|birth|linkedin|github|"
-    r"university|institution|college|school|employer|company|salary|compensation|"
-    r"gender|sex|race|ethnic\w*|veteran|disability|disabled|religion|caste|sexual\s+orientation|"
-    r"marital\s+status|pronouns?|referee\w*|recommender\w*|emergency\s+contact|guardian|next\s+of\s+kin)\b",
+    r"ifsc|upi|atm\s+pin|mpin|tpin|ssn|social\s+security|passport|aadhaa?r|pan\s+number|pan\s+card|tax\s+id|"
+    r"national\s+id|government\s+id|driver'?s?\s+licen[cs]e|voter\s+id|visa\s+number|national\s+insurance|"
+    r"mynumber|rrn|i\s+agree|i\s+accept|i\s+consent|i\s+confirm|i\s+certify|i\s+declare|hereby|attest|"
+    r"terms|conditions|privacy\s+policy|gdpr|data\s+processing|declaration|acknowledge|signature|sign\s+here|"
+    r"truthful|accurate|code\s+of\s+conduct|background\s+check|drug\s+test|non[- ]?disclosure|nda|non[- ]?compete|"
+    r"arbitration|opt[- ]?in|marketing|criminal|conviction|felony|misdemeanor|export\s+control|sanctions?|debarred|"
+    r"conflict\s+of\s+interest|work\s+authori[sz]ation|authori[sz]ed\s+to\s+work|eligible\s+to\s+work|"
+    r"right\s+to\s+work|legally\s+authori[sz]ed|work\s+permit|sponsorship|sponsor|visa|immigration|"
+    r"residency\s+status|permanent\s+resident|green\s+card|first\s+name|middle\s+name|last\s+name|full\s+name|"
+    r"given\s+name|family\s+name|surname|preferred\s+name|nickname|name|email|e-?mail|phone|mobile|"
+    r"telephone|whatsapp|fax|skype|telegram|address|street|city|state|province|postal|zip|zipcode|pincode|"
+    r"country|nationality|citizenship|date\s+of\s+birth|dob|birth|linkedin|github|portfolio|website|homepage|"
+    r"orcid|google\s+scholar|university|institution|college|school|employer|company|salary|ctc|stipend|"
+    r"compensation|bank|gender|sex|race|ethnic\w*|veteran|disability|disabled|religion|caste|"
+    r"sexual\s+orientation|marital\s+status|pronouns?|indigenous|hispanic|latino|referee\w*|reference\w*|"
+    r"recommender\w*|recommendation|emergency\s+contact|guardian|parent|father|mother|spouse|next\s+of\s+kin|nominator)\b",
     re.IGNORECASE,
 )
 
 SENSITIVE_VALUE_RE = re.compile(
-    r"\b(password|passwd|otp|cvv|cvc|card\s+number|ssn|passport|aadhaa?r|pan\s+number|iban|atm\s+pin)\b",
+    r"\b(password|passwd|otp|cvv|cvc|card\s+number|ssn|passport|aadhaa?r|pan\s+number|iban|atm\s+pin|upi\s+pin|"
+    r"i\s+agree|i\s+consent|i\s+certify|i\s+declare)\b",
     re.IGNORECASE,
 )
 
 PROFILE_LOCK = threading.Lock()
+
+
+class LocalBridgeServer(ThreadingHTTPServer):
+    allow_reuse_address = True
 
 
 def normalize_text(text: str) -> str:
@@ -87,6 +101,13 @@ def atomic_write_json(path: Path, payload: dict) -> None:
         if tmp.exists():
             tmp.unlink()
         raise
+
+
+def load_profile_dict(profile_path: Path) -> dict:
+    raw = json.loads(profile_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Profile root must be a JSON object")
+    return raw
 
 
 def make_handler(cfg):
@@ -153,7 +174,7 @@ def make_handler(cfg):
                         self._send_json(404, {"error": "profile.json not found"})
                         return
                     try:
-                        data = json.loads(cfg.profile.read_text(encoding="utf-8"))
+                        data = load_profile_dict(cfg.profile)
                     except Exception:
                         self._send_json(500, {"error": "Malformed profile.json"})
                         return
@@ -164,10 +185,26 @@ def make_handler(cfg):
             if m and m.group(1) in ALLOWED_DOCS:
                 candidates = ALLOWED_DOCS[m.group(1)]
                 for filename in candidates:
-                    file_path = (cfg.docs_dir / filename).resolve()
-                    if file_path.parent == cfg.docs_dir and file_path.is_file():
-                        self._send_bytes(200, file_path.read_bytes(), "application/pdf", {"X-Filename": filename})
+                    try:
+                        file_path = (cfg.docs_dir / filename).resolve()
+                    except OSError:
+                        continue
+                    if file_path.parent != cfg.docs_dir or not file_path.is_file():
+                        continue
+                    try:
+                        size = file_path.stat().st_size
+                        if size > MAX_DOC_BYTES:
+                            self._send_json(413, {"error": "Document exceeds 8 MB limit"})
+                            return
+                        blob = file_path.read_bytes()
+                    except OSError:
+                        self._send_json(500, {"error": "Cannot read document"})
                         return
+                    if not blob.startswith(b"%PDF-"):
+                        self._send_json(415, {"error": "Document is not a valid PDF"})
+                        return
+                    self._send_bytes(200, blob, "application/pdf", {"X-Filename": filename})
+                    return
                 self._send_json(404, {"error": "Document not found"})
                 return
 
@@ -202,6 +239,8 @@ def make_handler(cfg):
 
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(body, dict):
+                    raise ValueError("Body must be JSON object")
                 question = normalize_text(str(body["question"]))
                 answer = str(body["answer"]).strip()
             except Exception:
@@ -223,7 +262,7 @@ def make_handler(cfg):
             with PROFILE_LOCK:
                 if cfg.profile.is_file():
                     try:
-                        profile = json.loads(cfg.profile.read_text(encoding="utf-8"))
+                        profile = load_profile_dict(cfg.profile)
                     except Exception:
                         self._send_json(500, {"error": "Malformed profile.json"})
                         return
@@ -234,7 +273,11 @@ def make_handler(cfg):
                     cache = {}
                 cache[question] = answer
                 profile["custom_qa_cache"] = cache
-                atomic_write_json(cfg.profile, profile)
+                try:
+                    atomic_write_json(cfg.profile, profile)
+                except OSError:
+                    self._send_json(500, {"error": "Failed to persist profile.json"})
+                    return
             self._send_json(200, {"ok": True})
 
     return BridgeHandler
@@ -265,8 +308,9 @@ def parse_args():
 def main() -> None:
     cfg = parse_args()
     cfg.docs_dir.mkdir(parents=True, exist_ok=True)
-    srv = ThreadingHTTPServer(("127.0.0.1", cfg.port), make_handler(cfg))
-    print(f"Bridge listening on http://127.0.0.1:{cfg.port}", flush=True)
+    srv = LocalBridgeServer(("127.0.0.1", cfg.port), make_handler(cfg))
+    actual_port = srv.server_address[1]
+    print(f"Bridge listening on http://127.0.0.1:{actual_port}", flush=True)
     print(f"Profile path: {cfg.profile}", flush=True)
     print(f"Docs dir:     {cfg.docs_dir}", flush=True)
     print(f"Bridge token: {cfg.token}", flush=True)

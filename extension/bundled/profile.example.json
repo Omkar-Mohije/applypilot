@@ -64,14 +64,28 @@
   ],
   "skills": ["Python", "SQL", "PyTorch", "Scikit-learn", "Docker"],
   "work_authorization": {
-    "authorized_to_work": true,
-    "requires_sponsorship": false,
+    "by_country": {
+      "US": {
+        "authorized_to_work": true,
+        "requires_sponsorship": false
+      },
+      "IN": {
+        "authorized_to_work": false,
+        "requires_sponsorship": true
+      }
+    },
     "notice_period": "Immediate",
     "salary_expectation": ""
   },
   "preferences": {
     "availability_window": "May 2027 - August 2027",
     "research_interests": "Machine Learning, Data Systems, and Optimization"
+  },
+  "demographics": {
+    "gender": "",
+    "ethnicity": "",
+    "veteran_status": "",
+    "disability_status": ""
   },
   "custom_qa_cache": {}
 }

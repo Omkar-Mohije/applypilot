@@ -4,9 +4,11 @@
   "private": true,
   "description": "Gesture-only, local-first Chrome MV3 autofill extension",
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:e2e": "node --test tests/e2e/*.e2e.mjs"
   },
   "devDependencies": {
-    "jsdom": "^25.0.1"
+    "jsdom": "^25.0.1",
+    "playwright": "^1.58.0"
   }
 }

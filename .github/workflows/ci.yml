@@ -13,11 +13,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Install test dependencies
+      - name: Install dependencies from lockfile
         run: npm ci
-      - name: Run matcher, profile, and jsdom content tests
+      - name: Run unit, IndexedDB migration, background, and JSDOM tests
         run: npm test
-      - name: Verify Python bridge syntax and HTTP tests
+      - name: Verify Python bridge syntax and HTTP integration tests
         run: |
           python3 -m py_compile bridge/server.py
           python3 tests/test_bridge.py
+      - name: Install Playwright Chromium and run real-browser E2E tests
+        run: |
+          npx playwright install chromium
+          npm run test:e2e

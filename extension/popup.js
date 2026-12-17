@@ -1,44 +1,17 @@
-const ATS_ORIGINS = [
-  "https://*.greenhouse.io/*",
-  "https://*.lever.co/*",
-  "https://*.ashbyhq.com/*",
-  "https://*.workable.com/*",
-  "https://*.myworkdayjobs.com/*",
-  "https://*.myworkdaysite.com/*",
-  "https://*.smartrecruiters.com/*",
-  "https://*.icims.com/*",
-  "https://*.bamboohr.com/*",
-  "https://*.jobvite.com/*",
-  "https://*.taleo.net/*",
-  "https://*.successfactors.com/*",
-  "https://*.successfactors.eu/*",
-  "https://*.recruitee.com/*",
-  "https://*.breezy.hr/*",
-  "https://*.teamtailor.com/*",
-  "https://*.applytojob.com/*",
-  "https://*.dayforcehcm.com/*",
-  "https://*.ultipro.com/*",
-  "https://*.eightfold.ai/*",
-  "https://*.phenompeople.com/*",
-  "https://*.paylocity.com/*",
-  "https://*.comeet.com/*",
-  "https://*.personio.de/*",
-  "https://*.personio.com/*",
-  "https://*.join.com/*",
-  "https://*.pinpointhq.com/*"
-];
-
-const MAX_PDF_BYTES = 8 * 1024 * 1024;
-
 const statusDot = document.getElementById("status-dot");
 const statusText = document.getElementById("status-text");
 const resumeSelect = document.getElementById("resume-select");
 const toggleSkipFilled = document.getElementById("toggle-skipfilled");
 const toggleAtsIframes = document.getElementById("toggle-ats-iframes");
+const atsIframeLabel = document.getElementById("ats-iframe-label");
+const permActions = document.getElementById("perm-actions");
+const btnRevokePerms = document.getElementById("btn-revoke-perms");
 const profileSummary = document.getElementById("profile-summary");
 const profileWarn = document.getElementById("profile-warn");
 const bridgeUrlInput = document.getElementById("bridge-url");
 const bridgeTokenInput = document.getElementById("bridge-token");
+
+let pageAtsOrigins = [];
 
 function setStatus(ok, text) {
   statusDot.className = `dot ${ok ? "online" : "offline"}`;
@@ -75,7 +48,6 @@ function applyDocumentLabels(profile) {
 async function getActiveHttpTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab || !tab.id || !tab.url || !/^https?:/i.test(tab.url)) {
-    setStatus(false, "Open an http/https form page first.");
     return null;
   }
   return tab;
@@ -89,6 +61,35 @@ async function refreshDocsMeta() {
   }
 }
 
+async function refreshPermissionsUi(tab) {
+  pageAtsOrigins = [];
+  if (tab) {
+    const det = await new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: "DETECT_TAB_ATS", tabId: tab.id }, (res) => {
+        if (chrome.runtime.lastError) resolve(null);
+        else resolve(res);
+      });
+    });
+    pageAtsOrigins = Array.isArray(det?.origins) ? det.origins : [];
+  }
+
+  if (pageAtsOrigins.length > 0) {
+    const hosts = pageAtsOrigins.map((p) => p.replace(/^https:\/\//, "").replace(/\/\*$/, "")).join(", ");
+    atsIframeLabel.textContent = `Allow embedded ATS iframe (${hosts})`;
+    toggleAtsIframes.disabled = false;
+    toggleAtsIframes.checked = await chrome.permissions.contains({ origins: pageAtsOrigins });
+  } else {
+    atsIframeLabel.textContent = "No cross-origin ATS iframes detected on this page";
+    toggleAtsIframes.checked = false;
+    toggleAtsIframes.disabled = true;
+  }
+
+  const allPerms = await chrome.permissions.getAll();
+  const defaultOrigins = new Set(["http://127.0.0.1:8765/*", "http://localhost:8765/*"]);
+  const extraOrigins = (allPerms.origins || []).filter((o) => !defaultOrigins.has(o));
+  permActions.style.display = extraOrigins.length > 0 ? "block" : "none";
+}
+
 async function refreshState() {
   const data = await chrome.storage.local.get(["resumeChoice", "skipFilled", "profile", "bridgeUrl", "bridgeToken"]);
   resumeSelect.value = data.resumeChoice || "primary";
@@ -96,10 +97,10 @@ async function refreshState() {
   bridgeUrlInput.value = data.bridgeUrl || "http://127.0.0.1:8765";
   bridgeTokenInput.value = data.bridgeToken || "";
 
-  const hasAtsPerm = await chrome.permissions.contains({ origins: ATS_ORIGINS });
-  toggleAtsIframes.checked = hasAtsPerm;
-
   applyDocumentLabels(data.profile);
+
+  const tab = await getActiveHttpTab();
+  await refreshPermissionsUi(tab);
 
   if (data.profile?.personal) {
     profileSummary.textContent = data.profile.personal.full_name || data.profile.personal.email || "Loaded";
@@ -114,7 +115,8 @@ async function refreshState() {
   if (data.bridgeToken) {
     chrome.runtime.sendMessage({ type: "BRIDGE_HEALTH" }, (res) => {
       if (res?.online) setStatus(true, "Ready · Local Bridge Connected");
-      else if (res && !res.authOk) setStatus(false, "Ready · Bridge token rejected");
+      else if (res && res.reason === "bad_token") setStatus(false, "Ready · Bridge token rejected");
+      else if (res && res.reason === "invalid_url") setStatus(false, "Invalid Bridge URL configured");
     });
   }
 }
@@ -128,19 +130,37 @@ toggleSkipFilled.addEventListener("change", () => {
 });
 
 toggleAtsIframes.addEventListener("change", async () => {
-  if (toggleAtsIframes.checked) {
-    const granted = await chrome.permissions.request({ origins: ATS_ORIGINS });
-    toggleAtsIframes.checked = granted;
-    setStatus(granted, granted ? "ATS iframe access enabled" : "ATS iframe permission declined");
-  } else {
-    await chrome.permissions.remove({ origins: ATS_ORIGINS });
-    setStatus(true, "Restricted to same-origin frames only");
+  if (!pageAtsOrigins.length) {
+    toggleAtsIframes.checked = false;
+    return;
   }
+  if (toggleAtsIframes.checked) {
+    const granted = await chrome.permissions.request({ origins: pageAtsOrigins });
+    toggleAtsIframes.checked = granted;
+    setStatus(granted, granted ? "ATS iframe access enabled for this origin" : "ATS iframe permission declined");
+  } else {
+    await chrome.permissions.remove({ origins: pageAtsOrigins });
+    setStatus(true, "Revoked ATS iframe access for this origin");
+  }
+  const tab = await getActiveHttpTab();
+  await refreshPermissionsUi(tab);
+});
+
+btnRevokePerms.addEventListener("click", async () => {
+  const allPerms = await chrome.permissions.getAll();
+  const defaultOrigins = new Set(["http://127.0.0.1:8765/*", "http://localhost:8765/*"]);
+  const extraOrigins = (allPerms.origins || []).filter((o) => !defaultOrigins.has(o));
+  if (extraOrigins.length) {
+    await chrome.permissions.remove({ origins: extraOrigins });
+    setStatus(true, `Revoked ${extraOrigins.length} optional host permission(s)`);
+  }
+  const tab = await getActiveHttpTab();
+  await refreshPermissionsUi(tab);
 });
 
 document.getElementById("btn-open-hud").addEventListener("click", async () => {
   const tab = await getActiveHttpTab();
-  if (!tab) return;
+  if (!tab) { setStatus(false, "Open an http/https form page first."); return; }
   chrome.runtime.sendMessage({ type: "OPEN_HUD", tabId: tab.id }, (res) => {
     if (!res?.ok) setStatus(false, res?.error || "Could not open HUD on this page");
   });
@@ -153,7 +173,7 @@ document.getElementById("btn-autofill").addEventListener("click", async () => {
     return;
   }
   const tab = await getActiveHttpTab();
-  if (!tab) return;
+  if (!tab) { setStatus(false, "Open an http/https form page first."); return; }
   chrome.runtime.sendMessage({ type: "START_AUTOFILL", tabId: tab.id, injectFirst: true }, (res) => {
     if (!res?.ok) setStatus(false, res?.error || "Autofill failed on this page");
     else window.close();
@@ -162,7 +182,7 @@ document.getElementById("btn-autofill").addEventListener("click", async () => {
 
 document.getElementById("btn-clear").addEventListener("click", async () => {
   const tab = await getActiveHttpTab();
-  if (!tab) return;
+  if (!tab) { setStatus(false, "Open an http/https form page first."); return; }
   chrome.runtime.sendMessage({ type: "CLEAR_HIGHLIGHTS", tabId: tab.id });
 });
 
@@ -215,33 +235,33 @@ document.getElementById("btn-sync-bridge").addEventListener("click", () => {
 });
 
 document.getElementById("btn-save-bridge").addEventListener("click", async () => {
-  const rawUrl = bridgeUrlInput.value.trim() || "http://127.0.0.1:8765";
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(parsed.hostname)) {
-      setStatus(false, "Bridge URL must be http://127.0.0.1 or http://localhost");
-      return;
-    }
-    const originPattern = `${parsed.origin}/*`;
-    if (!(await chrome.permissions.contains({ origins: [originPattern] }))) {
-      const granted = await chrome.permissions.request({ origins: [originPattern] });
+  const check = IAFPermissions.validateBridgeUrl(bridgeUrlInput.value);
+  if (!check.ok) {
+    setStatus(false, check.error);
+    return;
+  }
+
+  if (!check.isDefaultPort) {
+    if (!(await chrome.permissions.contains({ origins: [check.originPattern] }))) {
+      const granted = await chrome.permissions.request({ origins: [check.originPattern] });
       if (!granted) {
         setStatus(false, "Bridge host permission declined");
         return;
       }
     }
-  } catch (err) {
-    setStatus(false, `Invalid Bridge URL: ${err.message}`);
-    return;
   }
 
   await chrome.storage.local.set({
-    bridgeUrl: rawUrl.replace(/\/+$/, ""),
+    bridgeUrl: check.url,
     bridgeToken: bridgeTokenInput.value.trim()
   });
+
+  const tab = await getActiveHttpTab();
+  await refreshPermissionsUi(tab);
+
   chrome.runtime.sendMessage({ type: "BRIDGE_HEALTH" }, (res) => {
     if (res?.online) setStatus(true, "Bridge connected & authenticated");
-    else if (res && !res.authOk) setStatus(false, "Saved settings (bridge rejected token)");
+    else if (res && res.reason === "bad_token") setStatus(false, "Saved settings (bridge rejected token)");
     else setStatus(false, "Saved settings (bridge unreachable)");
   });
 });
@@ -251,14 +271,18 @@ document.querySelectorAll('.pdf-grid input[type="file"]').forEach((input) => {
     const file = e.target.files?.[0];
     const docKey = input.dataset.docKey;
     if (!file || !docKey) return;
-    if (file.size > MAX_PDF_BYTES) {
+    if (file.size > IAFProfile.MAX_PDF_BYTES) {
       setStatus(false, "PDF too large (max 8 MB)");
       e.target.value = "";
       return;
     }
     try {
       const buf = await file.arrayBuffer();
-      await IAFDb.putDoc(docKey, file.name, buf, file.type || "application/pdf");
+      if (!IAFProfile.isValidPdfBytes(buf)) {
+        setStatus(false, "Invalid PDF file (missing %PDF- header)");
+        return;
+      }
+      await IAFDb.putDoc(docKey, file.name, buf, "application/pdf");
       await refreshDocsMeta();
       setStatus(true, `Saved ${file.name} to IndexedDB`);
     } catch (err) {

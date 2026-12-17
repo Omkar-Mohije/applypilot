@@ -1,6 +1,8 @@
+import concurrent.futures
 import http.client
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,10 +15,11 @@ docs.mkdir()
 profile_path = tmp / "profile.json"
 profile_path.write_text(json.dumps({"personal": {"full_name": "Test User"}}), encoding="utf-8")
 (docs / "resume_primary.pdf").write_bytes(b"%PDF-1.4 test")
+(docs / "resume_secondary.pdf").write_bytes(b"NOT_A_PDF_FILE")
+(docs / "cover_letter.pdf").write_bytes(b"%PDF-1.4 " + b"A" * (8 * 1024 * 1024 + 32))
 token_path = tmp / "token"
 token_path.write_text("secret-token\n", encoding="utf-8")
 
-port = 18765
 proc = subprocess.Popen(
     [
         sys.executable,
@@ -24,15 +27,32 @@ proc = subprocess.Popen(
         "--profile", str(profile_path),
         "--docs-dir", str(docs),
         "--token-file", str(token_path),
-        "--port", str(port),
+        "--port", "0",
     ],
-    stdout=subprocess.DEVNULL,
+    stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
+    text=True,
 )
+
+# Parse actual ephemeral port from readiness line
+port = None
+deadline = time.time() + 5.0
+while time.time() < deadline:
+    if proc.poll() is not None:
+        raise RuntimeError(f"Bridge exited early ({proc.returncode}): {proc.stderr.read()}")
+    line = proc.stdout.readline()
+    m = re.search(r"http://127\.0\.0\.1:(\d+)", line or "")
+    if m:
+        port = int(m.group(1))
+        break
+
+if not port:
+    proc.terminate()
+    raise RuntimeError("Bridge did not print listening port in time")
 
 
 def call(path, method="GET", headers=None, body=None, host_header=None):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     hdrs = dict(headers or {})
     if host_header is not None:
         hdrs["Host"] = host_header
@@ -44,56 +64,75 @@ def call(path, method="GET", headers=None, body=None, host_header=None):
     return resp.status, data, resp_headers
 
 
+ok_hdr = {"X-Bridge-Token": "secret-token"}
+
 try:
-    ready = False
-    for _ in range(30):
-        if proc.poll() is not None:
-            err = proc.stderr.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"Bridge exited early ({proc.returncode}): {err}")
-        try:
-            call("/health")
-            ready = True
-            break
-        except OSError:
-            time.sleep(0.1)
-
-    if not ready:
-        raise RuntimeError("Bridge did not become ready on 127.0.0.1:18765")
-
-    ok_hdr = {"X-Bridge-Token": "secret-token"}
-
+    # Auth, Origin, Host, OPTIONS
     assert call("/health")[0] == 401
     assert call("/health", headers={"X-Bridge-Token": "wrong"})[0] == 401
     assert call("/health", headers=ok_hdr)[0] == 200
     assert call("/health", headers={"X-IAF-Token": "secret-token"})[0] == 200
-
     assert call("/health", headers={**ok_hdr, "Origin": "https://evil.example"})[0] == 403
     assert call("/health", headers={**ok_hdr, "Origin": "chrome-extension://abc"})[0] == 200
     assert call("/health", headers=ok_hdr, host_header="evil.example")[0] == 403
     assert call("/health", method="OPTIONS", headers=ok_hdr)[0] == 403
 
+    # Profile retrieval
     status, body, _ = call("/profile", headers=ok_hdr)
     assert status == 200
     assert json.loads(body)["personal"]["full_name"] == "Test User"
 
+    # Document retrieval, traversal, size cap, and PDF signature check
     status, pdf, hdrs = call("/document/resume_primary", headers=ok_hdr)
-    assert status == 200
-    assert pdf.startswith(b"%PDF")
+    assert status == 200 and pdf.startswith(b"%PDF")
     assert hdrs.get("X-Filename") == "resume_primary.pdf"
+    assert call("/document/resume_secondary", headers=ok_hdr)[0] == 415
+    assert call("/document/cover_letter", headers=ok_hdr)[0] == 413
     assert call("/document/..%2fprofile", headers=ok_hdr)[0] == 404
     assert call("/document/other", headers=ok_hdr)[0] == 404
 
+    # POST /qa-cache validation & protected keys
     def post(payload, ct="application/json"):
         return call("/qa-cache", "POST", {**ok_hdr, "Content-Type": ct}, payload)
 
     assert post(b'{"question":"How did you hear?","answer":"Friend"}', "text/plain")[0] == 415
+    assert post(b"not-json")[0] == 400
     assert post(b"x" * 25000)[0] == 413
-    assert post(b'{"question":"Mobile number","answer":"1"}')[0] == 422
-    assert post(b'{"question":"Gender","answer":"Female"}')[0] == 422
+    for bad_q in [
+        "Mobile number",
+        "Gender",
+        "UPI PIN",
+        "Are you legally authorized to work?",
+        "Will you require visa sponsorship?",
+        "I agree to the terms",
+        "Have you ever been convicted of a felony?",
+        "Referee Email",
+    ]:
+        payload = json.dumps({"question": bad_q, "answer": "Test"}).encode("utf-8")
+        assert post(payload)[0] == 422, f"Expected 422 for {bad_q}"
+
     assert post(b'{"question":"How did you hear?","answer":"Friend"}')[0] == 200
 
+    # Concurrent Q&A writes must not corrupt profile.json or lose updates
+    def write_q(idx):
+        payload = json.dumps({"question": f"Open question {idx}", "answer": f"Answer {idx}"}).encode("utf-8")
+        return post(payload)[0]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = list(pool.map(write_q, range(12)))
+    assert all(s == 200 for s in statuses)
+
     saved = json.loads(profile_path.read_text(encoding="utf-8"))
-    assert saved["custom_qa_cache"] == {"how did you hear": "Friend"}
+    assert saved["custom_qa_cache"]["how did you hear"] == "Friend"
+    for i in range(12):
+        assert saved["custom_qa_cache"][f"open question {i}"] == f"Answer {i}"
+
+    # Malformed profile.json should return generic 500 without leaking filesystem path
+    profile_path.write_text("{corrupt", encoding="utf-8")
+    st_bad, body_bad, _ = call("/profile", headers=ok_hdr)
+    assert st_bad == 500
+    assert str(tmp) not in body_bad.decode("utf-8", errors="ignore")
+
     print("Bridge integration tests passed")
 finally:
     proc.terminate()

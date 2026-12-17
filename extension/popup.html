@@ -34,8 +34,11 @@
 
       <label class="checkbox-row">
         <input type="checkbox" id="toggle-ats-iframes" />
-        <span>Allow embedded ATS iframes (Greenhouse, Lever, Workday, Ashby, ...)</span>
+        <span id="ats-iframe-label">Allow embedded ATS iframe on this page (none detected)</span>
       </label>
+      <div id="perm-actions" style="display:none; margin-bottom:6px;">
+        <button id="btn-revoke-perms" class="btn-link" type="button">Revoke granted optional host permissions</button>
+      </div>
     </div>
 
     <div class="actions">
@@ -96,7 +99,7 @@
     <details class="collapsible">
       <summary>Optional Local Bridge Settings</summary>
       <div class="bridge-box">
-        <label class="field-label" for="bridge-url">Bridge URL</label>
+        <label class="field-label" for="bridge-url">Bridge URL (127.0.0.1 / localhost only)</label>
         <input type="url" id="bridge-url" class="text-input" placeholder="http://127.0.0.1:8765" />
         <label class="field-label" for="bridge-token">Bridge Token (X-Bridge-Token)</label>
         <input type="password" id="bridge-token" class="text-input" placeholder="Paste token from bridge/server.py" />
@@ -109,6 +112,7 @@
     </div>
   </div>
   <script src="lib/profile.js"></script>
+  <script src="lib/permissions.js"></script>
   <script src="lib/db.js"></script>
   <script src="popup.js"></script>
 </body>

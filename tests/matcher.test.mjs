@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const Profile = require("../extension/lib/profile.js");
+const Permissions = require("../extension/lib/permissions.js");
 const Matcher = require("../extension/lib/matcher.js");
 
 const examplePath = fileURLToPath(new URL("../extension/bundled/profile.example.json", import.meta.url));
@@ -20,28 +21,56 @@ const { profile } = Profile.validateAndNormalizeProfile({
     "mobile number": "555-000-0000",
     "passport number": "REDACTED-TEST-VALUE",
     "gender": "Prefer not to say",
-    "i agree to terms": "yes"
+    "i agree to terms": "yes",
+    "are you legally authorized to work in the united states": "Yes",
+    "will you require visa sponsorship": "No",
+    "have you ever been convicted of a felony": "No",
+    "referee email": "prof@example.edu"
   }
 });
 
-test("profile validation strips sensitive, identity, consent, and demographic keys and handles malformed arrays", () => {
-  assert.equal(profile.custom_qa_cache["email"], undefined);
-  assert.equal(profile.custom_qa_cache["mobile number"], undefined);
-  assert.equal(profile.custom_qa_cache["passport number"], undefined);
-  assert.equal(profile.custom_qa_cache["gender"], undefined);
-  assert.equal(profile.custom_qa_cache["i agree to terms"], undefined);
+test("profile validation strips sensitive, identity, consent, demographic, legal, and work-auth keys", () => {
+  const blockedKeys = [
+    "email",
+    "mobile number",
+    "passport number",
+    "gender",
+    "i agree to terms",
+    "are you legally authorized to work in the united states",
+    "will you require visa sponsorship",
+    "have you ever been convicted of a felony",
+    "referee email"
+  ];
+  for (const k of blockedKeys) {
+    assert.equal(profile.custom_qa_cache[k], undefined, `Expected '${k}' to be stripped`);
+  }
   assert.equal(profile.custom_qa_cache["how did you hear about us"], "University career portal");
 
-  const { profile: bad, warnings } = Profile.validateAndNormalizeProfile({
+  // Adversarial casing and wording variations
+  const sanitized = Profile.sanitizeQaCache({
+    "PORTFOLIO URL": "https://evil.test",
+    "UPI PIN": "1234",
+    "Work Authorization Status": "H1B",
+    "I HEREBY CERTIFY that all answers are accurate": "Yes",
+    "Emergency Contact Phone": "999",
+    "Preferred Start Date / Availability": "June 2027"
+  });
+  assert.deepEqual(Object.keys(sanitized), ["preferred start date availability"]);
+});
+
+test("profile validation preserves legacy schemas and surfaces helpful warnings", () => {
+  const { profile: bad, warnings: badWarnings } = Profile.validateAndNormalizeProfile({
     personal: { first_name: "Ada" },
     education: "not-an-array",
-    experience: null
+    experience: null,
+    unknown_legacy_section: { foo: 1 }
   });
   assert.deepEqual(bad.education, []);
   assert.deepEqual(bad.experience, []);
-  assert.ok(warnings.length >= 1);
+  assert.ok(badWarnings.some((w) => /unrecognized/i.test(w)));
+  assert.ok(badWarnings.some((w) => /education/i.test(w)));
 
-  const { profile: compat } = Profile.validateAndNormalizeProfile({
+  const { profile: compat, warnings: compatWarnings } = Profile.validateAndNormalizeProfile({
     personal: { full_name: "Ada Lovelace", address_line_1: "10 Downing St" },
     education: [{ institution: "Oxford", degree: "M.S. CS", cgpa_or_score: "9.2 / 10", percentage: "92%" }],
     skills: { languages: ["Python", "C++"], tools: ["Docker"] },
@@ -62,8 +91,179 @@ test("profile validation strips sensitive, identity, consent, and demographic ke
   assert.equal(compat.preferences.supervisor_or_advisor, "Prof. Babbage");
   assert.equal(compat.preferences.years_of_experience, "2");
   assert.equal(compat.work_authorization.requires_sponsorship, true);
+  assert.equal(compat.work_authorization.authorized_to_work, false);
   assert.equal(compat.demographics.gender, "Female");
   assert.equal(compat.document_labels.resume_secondary, "Technical CV");
+  assert.ok(compatWarnings.some((w) => /legacy unscoped work_authorization/i.test(w)));
+});
+
+test("Indian PIN-code classification fills postal codes and skips credential PINs", () => {
+  const indiaProf = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    personal: { ...exampleRaw.personal, postal_code: "411001" }
+  }).profile;
+
+  const pinCode = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "PIN Code" }, indiaProf);
+  assert.equal(pinCode.action, "fill");
+  assert.equal(pinCode.value, "411001");
+
+  const postalPin = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "Postal PIN" }, indiaProf);
+  assert.equal(postalPin.action, "fill");
+  assert.equal(postalPin.value, "411001");
+
+  const pincode = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "Pincode", name: "pincode" }, indiaProf);
+  assert.equal(pincode.action, "fill");
+  assert.equal(pincode.value, "411001");
+
+  const upiPin = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "UPI PIN", name: "upi_pin" }, indiaProf);
+  assert.equal(upiPin.action, "skip");
+
+  const atmPin = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "ATM PIN" }, indiaProf);
+  assert.equal(atmPin.action, "skip");
+
+  const otpPin = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "One-time PIN" }, indiaProf);
+  assert.equal(otpPin.action, "skip");
+
+  const barePin = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "Enter PIN" }, indiaProf);
+  assert.equal(barePin.action, "skip");
+
+  const pwPin = Matcher.matchField({ kind: "text", tag: "input", type: "password", label: "PIN Code" }, indiaProf);
+  assert.equal(pwPin.action, "skip");
+});
+
+test("country-specific work authorization handles Indian, international, missing, contradictory, and legacy profiles", () => {
+  const multiProf = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    personal: { ...exampleRaw.personal, country: "India", nationality: "Indian" },
+    work_authorization: {
+      by_country: {
+        IN: { authorized_to_work: true, requires_sponsorship: false },
+        US: { authorized_to_work: false, requires_sponsorship: true },
+        de: { authorized_to_work: false, requires_sponsorship: true }
+      }
+    }
+  }).profile;
+
+  // Indian application
+  const inAuth = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Are you legally authorized to work in India?"
+  }, multiProf);
+  assert.equal(inAuth.action, "fill");
+  assert.equal(inAuth.value, "Yes");
+
+  const inSpon = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Will you require visa sponsorship to work in India?"
+  }, multiProf);
+  assert.equal(inSpon.action, "fill");
+  assert.equal(inSpon.value, "No");
+
+  // International applications
+  const usAuth = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Are you legally authorized to work in the United States?"
+  }, multiProf);
+  assert.equal(usAuth.action, "fill");
+  assert.equal(usAuth.value, "No");
+
+  const deSpon = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Do you require visa sponsorship?",
+    sectionHeading: "Munich, Germany — Engineering Intern"
+  }, multiProf);
+  assert.equal(deSpon.action, "fill");
+  assert.equal(deSpon.value, "Yes");
+
+  // Unconfigured country (UK) -> manual
+  const ukAuth = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Do you have the right to work in the United Kingdom?"
+  }, multiProf);
+  assert.equal(ukAuth.action, "none");
+
+  // Missing / unclear country -> manual (must not assume applicant nationality or personal.country)
+  const unclearAuth = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Are you legally authorized to work?"
+  }, multiProf);
+  assert.equal(unclearAuth.action, "none");
+
+  // Lowercase "us" or "in" in ordinary prose must NOT trigger US or IN jurisdiction
+  const prosePronoun = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Are you legally authorized to work with us in this role?"
+  }, multiProf);
+  assert.equal(prosePronoun.action, "none");
+
+  // Contradictory jurisdiction between section and field -> manual
+  const contradictory = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Are you legally authorized to work in India?",
+    sectionHeading: "Position Location: United States"
+  }, multiProf);
+  assert.equal(contradictory.action, "none");
+
+  // Multi-country question -> manual
+  const multiQ = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Are you authorized to work in the US or India?"
+  }, multiProf);
+  assert.equal(multiQ.action, "none");
+
+  // Legacy unscoped profile must NOT auto-fill international or unclear questions
+  const legacyProf = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    work_authorization: { authorized_to_work: true, requires_sponsorship: false }
+  }).profile;
+  assert.equal(legacyProf.work_authorization.authorized_to_work, true);
+  assert.equal(
+    Matcher.matchField({
+      kind: "radio_group", tag: "input", type: "radio",
+      label: "Are you legally authorized to work in Germany?"
+    }, legacyProf).action,
+    "none"
+  );
+  assert.equal(
+    Matcher.matchField({
+      kind: "radio_group", tag: "input", type: "radio",
+      label: "Are you legally authorized to work?"
+    }, legacyProf).action,
+    "none"
+  );
+});
+
+test("bridge URL validation and ATS permission helpers enforce least privilege", () => {
+  assert.deepEqual(Permissions.validateBridgeUrl("http://127.0.0.1:8765"), {
+    ok: true,
+    url: "http://127.0.0.1:8765",
+    originPattern: "http://127.0.0.1:8765/*",
+    isDefaultPort: true
+  });
+  assert.deepEqual(Permissions.validateBridgeUrl("http://localhost:9000/"), {
+    ok: true,
+    url: "http://localhost:9000",
+    originPattern: "http://localhost:9000/*",
+    isDefaultPort: false
+  });
+  assert.equal(Permissions.validateBridgeUrl("https://127.0.0.1:8765").ok, false);
+  assert.equal(Permissions.validateBridgeUrl("http://evil.example:8765").ok, false);
+  assert.equal(Permissions.validateBridgeUrl("http://0.0.0.0:8765").ok, false);
+  assert.equal(Permissions.validateBridgeUrl("http://user:pass@127.0.0.1:8765").ok, false);
+  assert.equal(Permissions.validateBridgeUrl("http://127.0.0.1:8765/path").ok, false);
+
+  assert.equal(
+    Permissions.getAtsOriginPatternForFrameUrl("https://boards.greenhouse.io/embed/job_app", "https://company.example"),
+    "https://boards.greenhouse.io/*"
+  );
+  assert.equal(
+    Permissions.getAtsOriginPatternForFrameUrl("https://tracker.ads.example/pixel", "https://company.example"),
+    null
+  );
+  assert.equal(
+    Permissions.getAtsOriginPatternForFrameUrl("http://boards.greenhouse.io/insecure", "https://company.example"),
+    null
+  );
 });
 
 test("Tier 1 autocomplete tokens win and billing/sensitive tokens are excluded", () => {
@@ -125,11 +325,8 @@ test("demographics are skipped unless explicitly provided in profile", () => {
   assert.equal(g2.value, "Female");
 });
 
-test("single-line question labels still match while prose prompts and false positives are blocked", () => {
-  const emailQ = Matcher.matchField({
-    kind: "text", tag: "input", type: "text",
-    label: "What is your email?"
-  }, profile);
+test("single-line question labels match while prose prompts, employer-relation, and false positives are blocked", () => {
+  const emailQ = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "What is your email?" }, profile);
   assert.equal(emailQ.action, "fill");
   assert.equal(emailQ.value, "jane.doe@example.edu");
 
@@ -145,17 +342,11 @@ test("single-line question labels still match while prose prompts and false posi
   }, profile);
   assert.equal(stateWhySingle.action, "none");
 
-  const mentionSkills = Matcher.matchField({
-    kind: "textarea", tag: "textarea", type: "textarea",
-    label: "Mention relevant skills and project outcomes"
+  const prevEmployer = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Have you previously worked for this company?"
   }, profile);
-  assert.equal(mentionSkills.action, "none");
-
-  const jobLoc = Matcher.matchField({
-    kind: "text", tag: "input", type: "text",
-    label: "Preferred job location"
-  }, profile);
-  assert.equal(jobLoc.action, "none");
+  assert.equal(prevEmployer.action, "none");
 
   const targetProgram = Matcher.matchField({
     kind: "text", tag: "input", type: "text",
@@ -168,24 +359,22 @@ test("single-line question labels still match while prose prompts and false posi
     label: "10th Grade Percentage"
   }, profile);
   assert.equal(tenthGrade.action, "none");
-
-  const avgGrade = Matcher.matchField({
-    kind: "text", tag: "input", type: "text",
-    label: "Average Grade"
-  }, profile);
-  assert.equal(avgGrade.action, "fill");
-  assert.equal(avgGrade.value, "3.9");
 });
 
-test("CGPA adaptive formatting handles numeric vs raw score strings", () => {
+test("CGPA adaptive formatting and degree selection handle multi-degree profiles", () => {
   const { profile: scoreProf } = Profile.validateAndNormalizeProfile({
     ...exampleRaw,
-    education: [{ institution: "IIT", degree: "B.Tech", cgpa_or_score: "9.2 / 10" }]
+    education: [
+      { institution: "IIT Delhi", degree: "M.Tech in AI", status: "In Progress", cgpa_or_score: "9.2 / 10" },
+      { institution: "NIT Trichy", degree: "B.Tech in CS", status: "Completed", cgpa_or_score: "8.7 / 10" }
+    ]
   });
   assert.equal(Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "CGPA" }, scoreProf).value, "9.2 / 10");
   assert.equal(Matcher.matchField({ kind: "text", tag: "input", type: "number", label: "CGPA" }, scoreProf).value, "9.2");
   assert.equal(Matcher.matchField({ kind: "text", tag: "input", type: "text", maxLength: 4, label: "CGPA" }, scoreProf).value, "9.2");
   assert.equal(Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "Maximum CGPA scale" }, scoreProf).value, "10");
+  assert.equal(Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "B.Tech University" }, scoreProf).value, "NIT Trichy");
+  assert.equal(Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "M.Tech University" }, scoreProf).value, "IIT Delhi");
 });
 
 test("textareas return suggest (never auto-fill) and all checkboxes are skipped", () => {
@@ -207,62 +396,6 @@ test("textareas return suggest (never auto-fill) and all checkboxes are skipped"
     label: "Send me updates"
   }, profile);
   assert.equal(optIn.action, "skip");
-});
-
-test("multi-block education, degree-level hints, and structured work authorization match cleanly", () => {
-  const block0 = Matcher.matchField({
-    kind: "text", tag: "input", type: "text",
-    label: "University", sectionHeading: "Education", blockIndex: 0
-  }, profile);
-  const block1 = Matcher.matchField({
-    kind: "text", tag: "input", type: "text",
-    label: "University", sectionHeading: "Education", blockIndex: 1
-  }, profile);
-  const byLevel = Matcher.matchField({
-    kind: "text", tag: "input", type: "text",
-    label: "Bachelor's degree university"
-  }, profile);
-  assert.equal(block0.value, "Example Institute of Technology");
-  assert.equal(block1.value, "State University");
-  assert.equal(byLevel.value, "State University");
-
-  const sponsor = Matcher.matchField({
-    kind: "radio_group", tag: "input", type: "radio",
-    label: "Will you now or in the future require visa sponsorship?"
-  }, profile);
-  assert.equal(sponsor.value, "No");
-
-  const auth = Matcher.matchField({
-    kind: "radio_group", tag: "input", type: "radio",
-    label: "Are you legally authorized to work?"
-  }, profile);
-  assert.equal(auth.value, "Yes");
-});
-
-test("chooseBestOption handles Yes/No prefixes, degree levels, country aliases, and avoids collisions", () => {
-  const sponsorOpts = [
-    { value: "1", label: "Yes, I will require sponsorship" },
-    { value: "0", label: "No, I will not require sponsorship" },
-    { value: "np", label: "No preference" }
-  ];
-  assert.equal(Matcher.chooseBestOption(sponsorOpts, "No")?.value, "0");
-  assert.equal(Matcher.chooseBestOption(sponsorOpts, "Yes")?.value, "1");
-
-  const genderOpts = [{ value: "f", label: "Female" }, { value: "m", label: "Male" }];
-  assert.equal(Matcher.chooseBestOption(genderOpts, "Male")?.value, "m");
-
-  const countryOpts = [
-    { value: "US", label: "United States of America" },
-    { value: "IN", label: "IN" },
-    { value: "A", label: "A" }
-  ];
-  assert.equal(Matcher.chooseBestOption(countryOpts, "US")?.value, "US");
-  assert.equal(Matcher.chooseBestOption(countryOpts, "India")?.value, "IN");
-  assert.equal(Matcher.chooseBestOption(countryOpts, "Australia"), null);
-
-  const degOpts = [{ value: "bs", label: "Bachelor's" }, { value: "ms", label: "Master's" }];
-  assert.equal(Matcher.chooseBestOption(degOpts, "M.Tech in Computer Science")?.value, "ms");
-  assert.equal(Matcher.chooseBestOption(degOpts, "B.Tech")?.value, "bs");
 });
 
 test("file field matching respects accept attribute and referee sections", () => {

@@ -10,17 +10,62 @@
     transcript: "Transcript"
   };
 
-  const SENSITIVE_FIELD_RE = /\b(password|passwd|passcode|pin|otp|one[- ]?time|verification\s+code|2fa|mfa|security\s+code|captcha|cvv|cvc|csc|card\s+number|credit\s+card|debit\s+card|expir(?:y|ation)\s+date|iban|swift|routing\s+number|account\s+number|ifsc|upi|atm\s+pin|ssn|social\s+security|sin\b|tin\b|tax\s+id|pan\s+number|pan\s+card|aadhaa?r|passport|national\s+id|government\s+id|driver'?s?\s+licen[cs]e|mynumber|rrn)\b/i;
+  const MAX_PDF_BYTES = 8 * 1024 * 1024;
 
-  const CONSENT_FIELD_RE = /\b(i\s+agree|i\s+accept|i\s+consent|i\s+confirm|i\s+certify|i\s+declare|terms\s+(?:and|&)\s+conditions|privacy\s+policy|gdpr|data\s+processing|declaration|acknowledge|signature|sign\s+here)\b/i;
+  // Postal PIN patterns (Indian postal PIN codes, ZIP/postal codes) — must NOT be classified as auth PIN credentials.
+  const POSTAL_PIN_RE = /\b(pin\s*code|pincode|postal\s*pin|zip\s*\/?\s*pin|postal\s*code|zip\s*code|zipcode)\b/i;
 
-  const DEMOGRAPHIC_RE = /\b(gender|sex|race|ethnic|ethnicity|veteran|disability|disabled|religion|caste|sexual\s+orientation|marital\s+status|pronouns?)\b/i;
+  // Authentication / financial PIN patterns (always sensitive).
+  const AUTH_PIN_RE = /\b(?:upi|atm|bank|card|debit|credit|security|login|auth(?:entication)?|account|one[- ]?time|verification|secret|app|wallet|sim|puk|transaction|mpin|tpin)\s*pin\b|\b(?:enter|confirm|verify|your|4[- ]?digit|6[- ]?digit)\s+pin\b/i;
+
+  // Sensitive credential, OTP, financial, and government ID patterns.
+  // Standalone "pin" is handled contextually in isSensitiveFieldText so Indian "PIN Code" / "Postal PIN" / "Pincode" work.
+  const SENSITIVE_FIELD_RE = /\b(password|passwd|passcode|otp|one[- ]?time(?:\s+(?:password|passcode|code|pin))?|verification\s+code|2fa|mfa|security\s+code|captcha|cvv|cvc|csc|card\s+number|credit\s+card|debit\s+card|expir(?:y|ation)\s+date|iban|swift|routing\s+number|account\s+number|ifsc|upi(?:\s*pin)?|atm\s*pin|mpin|tpin|ssn|social\s+security|sin\b|tin\b|tax\s+id|pan\s+number|pan\s+card|aadhaa?r|passport|national\s+id|government\s+id|driver'?s?\s+licen[cs]e|voter\s+id|visa\s+number|national\s+insurance|mynumber|rrn)\b/i;
+
+  const CONSENT_FIELD_RE = /\b(i\s+agree|i\s+accept|i\s+consent|i\s+confirm|i\s+certify|i\s+declare|hereby|attest|terms\s+(?:and|&)\s+conditions|privacy\s+policy|gdpr|data\s+processing|declaration|acknowledge|signature|sign\s+here|truthful|accurate|code\s+of\s+conduct|background\s+check|drug\s+test|non[- ]?disclosure|nda|non[- ]?compete|arbitration|opt[- ]?in|marketing)\b/i;
+
+  const LEGAL_WORK_AUTH_RE = /\b(work\s+authori[sz]ation|authori[sz]ed\s+to\s+work|eligible\s+to\s+work|right\s+to\s+work|legally\s+authori[sz]ed|work\s+permit|visa\s+sponsorship|require\s+sponsorship|need\s+sponsorship|sponsorship|immigration|residency\s+status|permanent\s+resident|green\s+card|criminal|conviction|felony|misdemeanor|export\s+control|sanctions?|debarred|conflict\s+of\s+interest)\b/i;
+
+  const DEMOGRAPHIC_RE = /\b(gender|sex|race|ethnic|ethnicity|veteran|disability|disabled|religion|caste|sexual\s+orientation|marital\s+status|pronouns?|indigenous|hispanic|latino)\b/i;
 
   const SCHOOL_LEVEL_RE = /\b(10th|12th|tenth|twelfth|ssc|hsc|secondary|senior\s+secondary|higher\s+secondary|high\s+school|matriculation|matric|class\s+x|class\s+xii|class\s+10|class\s+12|diploma|intermediate)\b/i;
 
-  const PROTECTED_LEARN_RE = /\b(first\s+name|last\s+name|full\s+name|given\s+name|family\s+name|surname|your\s+name|applicant\s+name|^name$|e-?mail|phone|mobile|telephone|whatsapp|contact\s+number|date\s+of\s+birth|dob|birth\s*date|address|street|city|postal|zip|zipcode|zip\s*code|pincode|pin\s*code|country|nationality|citizenship|linkedin|github|university|institution|college|school|employer|company|salary|compensation)\b/i;
+  const PROTECTED_LEARN_RE = /\b(first\s+name|middle\s+name|last\s+name|full\s+name|given\s+name|family\s+name|surname|preferred\s+name|nickname|your\s+name|applicant\s+name|^name$|e-?mail|phone|mobile|telephone|whatsapp|fax|skype|telegram|contact\s+number|date\s+of\s+birth|dob|birth\s*date|birthday|address|street|city|state|province|postal|zip|zipcode|zip\s*code|pincode|pin\s*code|postal\s*pin|country|nationality|citizenship|linkedin|github|portfolio|website|homepage|orcid|google\s+scholar|university|institution|college|school|employer|company|salary|ctc|stipend|compensation|bank)\b/i;
 
   const OTHER_PERSON_SECTION_RE = /\b(referee|referees|reference|references|recommender|recommenders|recommendation|emergency\s+contact|next\s+of\s+kin|guardian|parent|father|mother|spouse|co[- ]?applicant|nominator)\b/i;
+
+  const COUNTRY_CODE_MAP = {
+    in: "IN", india: "IN", "republic of india": "IN", bharat: "IN", ind: "IN",
+    us: "US", usa: "US", "united states": "US", "united states of america": "US", america: "US", "u s": "US", "u s a": "US",
+    gb: "GB", uk: "GB", gbr: "GB", "united kingdom": "GB", "great britain": "GB", england: "GB", scotland: "GB", wales: "GB",
+    de: "DE", deu: "DE", germany: "DE", deutschland: "DE",
+    ch: "CH", che: "CH", switzerland: "CH", schweiz: "CH", suisse: "CH",
+    ca: "CA", can: "CA", canada: "CA",
+    au: "AU", aus: "AU", australia: "AU",
+    sg: "SG", sgp: "SG", singapore: "SG",
+    fr: "FR", fra: "FR", france: "FR",
+    nl: "NL", nld: "NL", netherlands: "NL", "the netherlands": "NL", holland: "NL",
+    jp: "JP", jpn: "JP", japan: "JP",
+    ie: "IE", irl: "IE", ireland: "IE",
+    se: "SE", swe: "SE", sweden: "SE",
+    no: "NO", nor: "NO", norway: "NO",
+    dk: "DK", dnk: "DK", denmark: "DK",
+    fi: "FI", fin: "FI", finland: "FI",
+    it: "IT", ita: "IT", italy: "IT",
+    es: "ES", esp: "ES", spain: "ES",
+    at: "AT", aut: "AT", austria: "AT",
+    be: "BE", bel: "BE", belgium: "BE",
+    pt: "PT", prt: "PT", portugal: "PT",
+    pl: "PL", pol: "PL", poland: "PL",
+    cz: "CZ", cze: "CZ", czechia: "CZ", "czech republic": "CZ",
+    nz: "NZ", nzl: "NZ", "new zealand": "NZ",
+    kr: "KR", kor: "KR", "south korea": "KR", "republic of korea": "KR",
+    ae: "AE", are: "AE", uae: "AE", "united arab emirates": "AE",
+    il: "IL", isr: "IL", israel: "IL",
+    br: "BR", bra: "BR", brazil: "BR",
+    mx: "MX", mex: "MX", mexico: "MX",
+    cn: "CN", chn: "CN", china: "CN"
+  };
 
   function normalizeText(text) {
     return (text || "").toLowerCase().replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ").trim();
@@ -36,17 +81,39 @@
     return s.toUpperCase() === "TODO" ? "" : s;
   }
 
-  function isSensitiveFieldText(text) {
-    const t = String(text || "");
-    return SENSITIVE_FIELD_RE.test(t) || CONSENT_FIELD_RE.test(t);
+  function toIsoCountryCode(raw) {
+    const norm = normalizeText(raw);
+    if (!norm) return "";
+    if (COUNTRY_CODE_MAP[norm]) return COUNTRY_CODE_MAP[norm];
+    if (/^[a-z]{2}$/.test(norm)) return norm.toUpperCase();
+    return "";
+  }
+
+  function isSensitiveFieldText(text, meta = {}) {
+    const t = String(text || "").replace(/[_-]+/g, " ");
+    const fieldType = String(meta.type || "").toLowerCase();
+    const ac = String(meta.autocomplete || "").toLowerCase();
+
+    if (fieldType === "password" || /\b(current-password|new-password|one-time-code|cc-[a-z-]+)\b/.test(ac)) {
+      return true;
+    }
+    if (SENSITIVE_FIELD_RE.test(t) || AUTH_PIN_RE.test(t)) {
+      return true;
+    }
+    // Standalone "pin" is sensitive unless it is unmistakably a postal PIN code
+    if (/\bpin\b/i.test(t) && !POSTAL_PIN_RE.test(t)) {
+      return true;
+    }
+    return false;
   }
 
   function isProtectedQaKey(key) {
     const norm = normalizeText(key);
     if (!norm || norm.length < 3 || norm.length > 160) return true;
     return (
-      SENSITIVE_FIELD_RE.test(norm) ||
+      isSensitiveFieldText(norm) ||
       CONSENT_FIELD_RE.test(norm) ||
+      LEGAL_WORK_AUTH_RE.test(norm) ||
       DEMOGRAPHIC_RE.test(norm) ||
       PROTECTED_LEARN_RE.test(norm) ||
       OTHER_PERSON_SECTION_RE.test(norm)
@@ -60,7 +127,7 @@
       const norm = normalizeText(k);
       if (isProtectedQaKey(norm)) continue;
       const val = cleanStr(v);
-      if (!val || val.length > 4000 || SENSITIVE_FIELD_RE.test(val)) continue;
+      if (!val || val.length > 4000 || isSensitiveFieldText(val) || CONSENT_FIELD_RE.test(val)) continue;
       cleaned[norm] = val;
     }
     return cleaned;
@@ -74,10 +141,41 @@
     return null;
   }
 
+  function isValidPdfBytes(bytes) {
+    if (!bytes || bytes.byteLength < 5 || bytes.byteLength > MAX_PDF_BYTES) return false;
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return (
+      view[0] === 0x25 &&
+      view[1] === 0x50 &&
+      view[2] === 0x44 &&
+      view[3] === 0x46 &&
+      view[4] === 0x2d
+    );
+  }
+
+  const KNOWN_TOP_KEYS = new Set([
+    "personal",
+    "education",
+    "experience",
+    "test_scores",
+    "skills",
+    "work_authorization",
+    "preferences",
+    "standard_answers",
+    "demographics",
+    "document_labels",
+    "custom_qa_cache"
+  ]);
+
   function validateAndNormalizeProfile(raw) {
     const warnings = [];
     if (!isPlainObject(raw)) {
       throw new Error("Profile JSON must be an object.");
+    }
+
+    const extraTopKeys = Object.keys(raw).filter((k) => !KNOWN_TOP_KEYS.has(k));
+    if (extraTopKeys.length) {
+      warnings.push(`Unrecognized top-level keys ignored: ${extraTopKeys.join(", ")}`);
     }
 
     const personalRaw = isPlainObject(raw.personal) ? raw.personal : {};
@@ -199,14 +297,44 @@
     const workAuthRaw = isPlainObject(raw.work_authorization) ? raw.work_authorization : {};
     const prefRaw = isPlainObject(raw.preferences) ? raw.preferences : {};
 
+    const byCountry = {};
+    if (isPlainObject(workAuthRaw.by_country)) {
+      for (const [rawCode, entry] of Object.entries(workAuthRaw.by_country)) {
+        const code = toIsoCountryCode(rawCode);
+        if (!code || !isPlainObject(entry)) {
+          warnings.push(`Ignored invalid work_authorization.by_country entry: ${rawCode}`);
+          continue;
+        }
+        byCountry[code] = {
+          authorized_to_work: parseBoolOrNull(entry.authorized_to_work),
+          requires_sponsorship: parseBoolOrNull(entry.requires_sponsorship),
+          work_authorization: cleanStr(entry.work_authorization)
+        };
+      }
+    }
+
+    const legacyAuth = parseBoolOrNull(
+      workAuthRaw.authorized_to_work !== undefined ? workAuthRaw.authorized_to_work : stdRaw.authorized_to_work
+    );
+    const legacySponsor = parseBoolOrNull(
+      workAuthRaw.requires_sponsorship !== undefined ? workAuthRaw.requires_sponsorship : stdRaw.requires_sponsorship
+    );
+    const legacyStatus = cleanStr(workAuthRaw.work_authorization || stdRaw.work_authorization);
+
+    if (
+      (legacyAuth !== null || legacySponsor !== null || legacyStatus) &&
+      Object.keys(byCountry).length === 0
+    ) {
+      warnings.push(
+        "Legacy unscoped work_authorization preserved; configure work_authorization.by_country (e.g. {\"IN\": ...}) for auto-fill."
+      );
+    }
+
     const work_authorization = {
-      authorized_to_work: parseBoolOrNull(
-        workAuthRaw.authorized_to_work !== undefined ? workAuthRaw.authorized_to_work : stdRaw.authorized_to_work
-      ),
-      requires_sponsorship: parseBoolOrNull(
-        workAuthRaw.requires_sponsorship !== undefined ? workAuthRaw.requires_sponsorship : stdRaw.requires_sponsorship
-      ),
-      work_authorization: cleanStr(workAuthRaw.work_authorization || stdRaw.work_authorization),
+      by_country: byCountry,
+      authorized_to_work: legacyAuth,
+      requires_sponsorship: legacySponsor,
+      work_authorization: legacyStatus,
       notice_period: cleanStr(workAuthRaw.notice_period || stdRaw.notice_period),
       salary_expectation: cleanStr(workAuthRaw.salary_expectation || stdRaw.expected_salary)
     };
@@ -232,11 +360,17 @@
 
     const labelsRaw = isPlainObject(raw.document_labels) ? raw.document_labels : {};
     const document_labels = {
-      resume_primary: cleanStr(labelsRaw.resume_primary) || DOC_DEFAULT_LABELS.resume_primary,
-      resume_secondary: cleanStr(labelsRaw.resume_secondary || labelsRaw.resume_alt) || DOC_DEFAULT_LABELS.resume_secondary,
+      resume_primary: cleanStr(labelsRaw.resume_primary || labelsRaw.primary) || DOC_DEFAULT_LABELS.resume_primary,
+      resume_secondary: cleanStr(labelsRaw.resume_secondary || labelsRaw.resume_alt || labelsRaw.secondary || labelsRaw.alt) || DOC_DEFAULT_LABELS.resume_secondary,
       cover_letter: cleanStr(labelsRaw.cover_letter) || DOC_DEFAULT_LABELS.cover_letter,
       transcript: cleanStr(labelsRaw.transcript) || DOC_DEFAULT_LABELS.transcript
     };
+
+    const rawCache = raw.custom_qa_cache;
+    const custom_qa_cache = sanitizeQaCache(rawCache);
+    if (isPlainObject(rawCache) && Object.keys(rawCache).length > Object.keys(custom_qa_cache).length) {
+      warnings.push("Sensitive or protected entries were removed from custom_qa_cache");
+    }
 
     const profile = {
       personal,
@@ -248,7 +382,7 @@
       preferences,
       demographics,
       document_labels,
-      custom_qa_cache: sanitizeQaCache(raw.custom_qa_cache)
+      custom_qa_cache
     };
 
     return { profile, warnings };
@@ -257,15 +391,22 @@
   const api = {
     ALLOWED_DOC_KEYS,
     DOC_DEFAULT_LABELS,
+    MAX_PDF_BYTES,
+    POSTAL_PIN_RE,
+    AUTH_PIN_RE,
     SENSITIVE_FIELD_RE,
     CONSENT_FIELD_RE,
+    LEGAL_WORK_AUTH_RE,
     DEMOGRAPHIC_RE,
     SCHOOL_LEVEL_RE,
     PROTECTED_LEARN_RE,
     OTHER_PERSON_SECTION_RE,
+    COUNTRY_CODE_MAP,
     normalizeText,
+    toIsoCountryCode,
     isSensitiveFieldText,
     isProtectedQaKey,
+    isValidPdfBytes,
     sanitizeQaCache,
     validateAndNormalizeProfile
   };
