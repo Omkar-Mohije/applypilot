@@ -8,8 +8,12 @@ const permActions = document.getElementById("perm-actions");
 const btnRevokePerms = document.getElementById("btn-revoke-perms");
 const profileSummary = document.getElementById("profile-summary");
 const profileWarn = document.getElementById("profile-warn");
+const onboardingTip = document.getElementById("onboarding-tip");
+const conflictBox = document.getElementById("migration-conflicts-box");
 const bridgeUrlInput = document.getElementById("bridge-url");
 const bridgeTokenInput = document.getElementById("bridge-token");
+const diagPreview = document.getElementById("diag-preview");
+const btnClearAllData = document.getElementById("btn-clear-all-data");
 
 let pageAtsOrigins = [];
 
@@ -53,11 +57,96 @@ async function getActiveHttpTab() {
   return tab;
 }
 
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return "";
+  if (n < 1024) return `(${n} B)`;
+  if (n < 1024 * 1024) return `(${Math.round(n / 1024)} KB)`;
+  return `(${(n / (1024 * 1024)).toFixed(1)} MB)`;
+}
+
 async function refreshDocsMeta() {
   const metaMap = await IAFDb.listDocMeta();
   for (const key of IAFProfile.ALLOWED_DOC_KEYS) {
     const el = document.getElementById(`status-${key}`);
-    if (el) el.textContent = metaMap[key]?.filename || "None";
+    const badge = document.getElementById(`meta-${key}`);
+    const meta = metaMap[key];
+    if (el) el.textContent = meta?.filename || "None";
+    if (badge) {
+      badge.textContent = meta?.size ? formatBytes(meta.size) : "";
+      badge.title = meta?.sha256 ? `SHA-256: ${meta.sha256.slice(0, 16)}...` : "";
+    }
+  }
+}
+
+async function refreshMigrationUi() {
+  if (!conflictBox) return;
+  conflictBox.textContent = "";
+  const conflicts = await IAFDb.listConflicts();
+  const migState = await IAFDb.getMigrationState();
+
+  const hasPendingCleanup = migState && migState.status === "cleanup_pending";
+  const hasCorruptNotes = Array.isArray(migState?.invalidLegacyKeys) && migState.invalidLegacyKeys.length > 0;
+  if (!conflicts.length && !hasPendingCleanup && !hasCorruptNotes) {
+    conflictBox.style.display = "none";
+    return;
+  }
+
+  conflictBox.style.display = "block";
+  const heading = document.createElement("strong");
+  heading.textContent = conflicts.length
+    ? `Document Migration Conflicts (${conflicts.length}) — choose which PDF to keep:`
+    : "Document Migration Notices:";
+  conflictBox.appendChild(heading);
+
+  if (hasPendingCleanup) {
+    const note = document.createElement("div");
+    note.textContent = "Legacy DB cleanup paused safely while another tab held a connection.";
+    conflictBox.appendChild(note);
+  }
+  if (hasCorruptNotes) {
+    const note = document.createElement("div");
+    note.textContent = `Skipped invalid legacy entries: ${migState.invalidLegacyKeys.map((x) => `${x.legacyKey}(${x.reason})`).join(", ")}`;
+    conflictBox.appendChild(note);
+  }
+
+  for (const c of conflicts) {
+    const item = document.createElement("div");
+    item.className = "conflict-item";
+
+    const desc = document.createElement("div");
+    desc.textContent = `${c.docKey}: current "${c.existingFilename}" ${formatBytes(c.existingSize)} vs legacy "${c.legacyFilename}" ${formatBytes(c.legacySize)}`;
+    item.appendChild(desc);
+
+    const actions = document.createElement("div");
+    actions.className = "conflict-actions";
+
+    const btnKeep = document.createElement("button");
+    btnKeep.type = "button";
+    btnKeep.className = "btn-small";
+    btnKeep.textContent = "Keep Current";
+    btnKeep.addEventListener("click", async () => {
+      await IAFDb.resolveConflict(c.docKey, "keep_current");
+      await refreshDocsMeta();
+      await refreshMigrationUi();
+      setStatus(true, `Kept current PDF for ${c.docKey}`);
+    });
+
+    const btnLegacy = document.createElement("button");
+    btnLegacy.type = "button";
+    btnLegacy.className = "btn-small";
+    btnLegacy.textContent = "Restore Legacy";
+    btnLegacy.addEventListener("click", async () => {
+      await IAFDb.resolveConflict(c.docKey, "use_legacy");
+      await refreshDocsMeta();
+      await refreshMigrationUi();
+      setStatus(true, `Restored legacy PDF for ${c.docKey}`);
+    });
+
+    actions.appendChild(btnKeep);
+    actions.appendChild(btnLegacy);
+    item.appendChild(actions);
+    conflictBox.appendChild(item);
   }
 }
 
@@ -104,13 +193,16 @@ async function refreshState() {
 
   if (data.profile?.personal) {
     profileSummary.textContent = data.profile.personal.full_name || data.profile.personal.email || "Loaded";
+    if (onboardingTip) onboardingTip.style.display = "none";
     setStatus(true, "Ready (Click Autofill or Open HUD)");
   } else {
     profileSummary.textContent = "Not loaded";
+    if (onboardingTip) onboardingTip.style.display = "block";
     setStatus(false, "Load a profile.json to begin");
   }
 
   await refreshDocsMeta();
+  await refreshMigrationUi();
 
   if (data.bridgeToken) {
     chrome.runtime.sendMessage({ type: "BRIDGE_HEALTH" }, (res) => {
@@ -194,6 +286,7 @@ document.getElementById("import-profile").addEventListener("change", async (e) =
     chrome.runtime.sendMessage({ type: "IMPORT_PROFILE", rawProfile }, (res) => {
       if (res?.ok) {
         profileSummary.textContent = res.profile.personal.full_name || res.profile.personal.email || "Loaded";
+        if (onboardingTip) onboardingTip.style.display = "none";
         applyDocumentLabels(res.profile);
         showWarnings(res.warnings);
         const warnNote = res.warnings?.length ? ` (${res.warnings.length} notes)` : "";
@@ -206,6 +299,25 @@ document.getElementById("import-profile").addEventListener("change", async (e) =
     setStatus(false, `JSON error: ${err.message}`);
   } finally {
     e.target.value = "";
+  }
+});
+
+document.getElementById("btn-download-template")?.addEventListener("click", async () => {
+  try {
+    const url = chrome.runtime.getURL("bundled/profile.example.json");
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const text = await resp.text();
+    const blob = new Blob([text], { type: "application/json" });
+    const dlUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = dlUrl;
+    a.download = "profile.example.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+    setStatus(true, "Downloaded starter profile.example.json");
+  } catch (err) {
+    setStatus(false, `Template download failed: ${err.message}`);
   }
 });
 
@@ -297,6 +409,105 @@ document.querySelectorAll("[data-del-key]").forEach((btn) => {
   btn.addEventListener("click", async () => {
     await IAFDb.deleteDoc(btn.dataset.delKey);
     await refreshDocsMeta();
+    await refreshMigrationUi();
+  });
+});
+
+document.getElementById("btn-copy-diag")?.addEventListener("click", async () => {
+  const store = await chrome.storage.local.get(["profile", "bridgeUrl", "bridgeToken", "resumeChoice", "skipFilled"]);
+  const manifest = chrome.runtime.getManifest();
+  const perms = await chrome.permissions.getAll();
+  const docsMeta = await IAFDb.listDocMeta();
+  const conflicts = await IAFDb.listConflicts();
+  const migState = await IAFDb.getMigrationState();
+
+  const docsSummary = {};
+  for (const key of IAFProfile.ALLOWED_DOC_KEYS) {
+    const m = docsMeta[key];
+    docsSummary[key] = m
+      ? { present: true, filename: m.filename, size: m.size, sha256Prefix: m.sha256 ? m.sha256.slice(0, 12) : null }
+      : { present: false };
+  }
+
+  const p = store.profile;
+  const diag = {
+    extensionVersion: manifest.version,
+    manifestVersion: manifest.manifest_version,
+    grantedOrigins: perms.origins || [],
+    profileLoaded: Boolean(p),
+    profileSectionsPresent: p ? {
+      personal: Boolean(p.personal?.full_name || p.personal?.email),
+      educationCount: Array.isArray(p.education) ? p.education.length : 0,
+      experienceCount: Array.isArray(p.experience) ? p.experience.length : 0,
+      workAuthCountries: Object.keys(p.work_authorization?.by_country || {}),
+      customAnswersCount: Array.isArray(p.custom_answers) ? p.custom_answers.length : 0
+    } : null,
+    qaCacheEntries: Object.keys(p?.custom_qa_cache || {}).length,
+    settings: {
+      resumeChoice: store.resumeChoice || "primary",
+      skipFilled: store.skipFilled !== undefined ? Boolean(store.skipFilled) : true,
+      bridgeUrl: store.bridgeUrl || "http://127.0.0.1:8765",
+      bridgeTokenConfigured: Boolean(store.bridgeToken)
+    },
+    documents: docsSummary,
+    migration: {
+      status: migState?.status || "none",
+      version: migState?.version || null,
+      conflictCount: conflicts.length,
+      recoveredKeys: migState?.recoveredKeys || [],
+      invalidLegacyKeysCount: Array.isArray(migState?.invalidLegacyKeys) ? migState.invalidLegacyKeys.length : 0
+    }
+  };
+
+  const json = JSON.stringify(diag, null, 2);
+  if (diagPreview) {
+    diagPreview.textContent = json;
+    diagPreview.style.display = "block";
+  }
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(json);
+      setStatus(true, "Copied redacted diagnostics to clipboard");
+      return;
+    }
+  } catch {
+    // Headless or restricted clipboard focus: preview is already displayed above.
+  }
+  setStatus(true, "Generated redacted diagnostics below");
+});
+
+let clearArmTimer = null;
+btnClearAllData?.addEventListener("click", async () => {
+  if (btnClearAllData.dataset.armed !== "1") {
+    btnClearAllData.dataset.armed = "1";
+    btnClearAllData.classList.add("armed");
+    btnClearAllData.textContent = "Click Again to Erase";
+    if (clearArmTimer) clearTimeout(clearArmTimer);
+    clearArmTimer = setTimeout(() => {
+      btnClearAllData.dataset.armed = "";
+      btnClearAllData.classList.remove("armed");
+      btnClearAllData.textContent = "Clear Local Data";
+    }, 5000);
+    return;
+  }
+
+  if (clearArmTimer) clearTimeout(clearArmTimer);
+  btnClearAllData.dataset.armed = "";
+  btnClearAllData.classList.remove("armed");
+  btnClearAllData.textContent = "Clear Local Data";
+
+  chrome.runtime.sendMessage({ type: "CLEAR_ALL_DATA" }, async (res) => {
+    if (res?.ok) {
+      if (diagPreview) {
+        diagPreview.textContent = "";
+        diagPreview.style.display = "none";
+      }
+      showWarnings([]);
+      await refreshState();
+      setStatus(true, "Erased all local profile, cache, and PDF data");
+    } else {
+      setStatus(false, res?.error || "Failed to erase local data");
+    }
   });
 });
 

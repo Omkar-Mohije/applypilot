@@ -242,6 +242,32 @@
     return raw;
   }
 
+  function extractDateParts(rawDate) {
+    const iso = formatDateForInput(rawDate, "date");
+    const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) {
+      const yOnly = String(rawDate || "").match(/\b(19\d{2}|20\d{2})\b/);
+      return { year: yOnly ? yOnly[1] : "", month: "", monthName: "" };
+    }
+    const monthNames = [
+      "", "January", "February", "March", "April", "May", "June",
+      "July", "August", "September", "October", "November", "December"
+    ];
+    const moNum = Number(m[2]);
+    return { year: m[1], month: m[2], monthName: monthNames[moNum] || "" };
+  }
+
+  function extractDialCode(phone) {
+    const m = String(phone || "").trim().match(/^(\+\d{1,4})\b/);
+    return m ? m[1] : "";
+  }
+
+  function stripDialCode(phone) {
+    const raw = String(phone || "").trim();
+    const m = raw.match(/^\+\d{1,4}[\s-]*(.+)$/);
+    return m ? m[1].trim() : raw;
+  }
+
   function isExcludedControl(field) {
     const type = (field.type || "text").toLowerCase();
     if (EXCLUDED_INPUT_TYPES.has(type)) return true;
@@ -353,8 +379,13 @@
       case "family-name": return { value: validStr(p.last_name), source: "autocomplete:family-name" };
       case "name": return { value: validStr(p.full_name), source: "autocomplete:name" };
       case "email": return { value: validStr(p.email), source: "autocomplete:email" };
-      case "tel":
-      case "tel-national": return { value: validStr(p.phone), source: "autocomplete:tel" };
+      case "tel-country-code": {
+        const dial = extractDialCode(p.phone);
+        return { value: validStr(dial || p.country_code || p.country), source: "autocomplete:tel-country-code" };
+      }
+      case "tel-national":
+        return { value: validStr(stripDialCode(p.phone)), source: "autocomplete:tel-national" };
+      case "tel": return { value: validStr(field.hasDialCodeSibling ? stripDialCode(p.phone) : p.phone), source: "autocomplete:tel" };
       case "street-address":
       case "address-line1": return { value: validStr(p.address_line1), source: "autocomplete:address-line1" };
       case "address-line2": return { value: validStr(p.address_line2), source: "autocomplete:address-line2" };
@@ -401,9 +432,9 @@
 
     const rawLabel = field.label || field.ariaLabel || field.placeholder || "";
     const primary = normalizeText([field.label, field.ariaLabel, field.placeholder].filter(Boolean).join(" "));
-    const attrs = normalizeText([field.name, field.id].filter(Boolean).join(" "));
+    const attrs = normalizeText([field.name, field.id, field.atsHints].filter(Boolean).join(" ").replace(/([a-z])([A-Z])/g, "$1 $2"));
     const wordCount = primary ? primary.split(" ").length : 0;
-    const isTextarea = field.tag === "textarea";
+    const isTextarea = field.tag === "textarea" || field.kind === "richtext";
     const isQuestion = PROSE_QUESTION_RE.test(rawLabel) || wordCount > 10;
     const matchText = isQuestion ? primary : (primary ? `${primary} ${attrs}`.trim() : attrs);
     const sectionNorm = normalizeText(ctx.sectionHeading || field.sectionHeading || "");
@@ -453,51 +484,65 @@
     const pref = profile.preferences || {};
     const inputType = (field.type || "text").toLowerCase();
 
-    const yesNoQ = /\?|^(are|do|will|have|can|is) you\b/i.test(rawLabel.trim()) || /^(are|do|will|have|can|is) you\b/i.test(primary);
+    const yesNoQ = /\?|^(are|do|did|will|have|has|can|is|were) (?:you|your)\b/i.test(rawLabel.trim()) ||
+      /^(are|do|did|will|have|has|can|is|were) (?:you|your)\b/i.test(primary);
+    const isBooleanPrompt = /^(are|do|did|will|have|has|can|is|were)\b/i.test(primary) ||
+      (field.kind === "radio_group" && Array.isArray(field.options) && field.options.length === 2 &&
+        field.options.every((o) => /^(yes|no|y|n)$/i.test(normalizeText(o.label))));
     const openQuestion = PROSE_QUESTION_RE.test(rawLabel) && !/^(are|do|will|have|can|is) you\b/i.test(primary);
-    const inEdu = /\b(education|academic|qualification|degree|university|study|studies|schooling)\b/.test(`${sectionNorm} ${primary}`);
-    const inExp = /\b(experience|employment|work history|employer|company|job)\b/.test(`${sectionNorm} ${primary}`);
+    const inEdu = /\b(education|academic|qualification|degree|university|study|studies|schooling)\b/.test(`${sectionNorm} ${primary} ${attrs}`);
+    const inExp = /\b(experience|employment|work history|employer|company|job)\b/.test(`${sectionNorm} ${primary} ${attrs}`);
     const targeting = TARGET_RE.test(primary);
     const employerRelationQ = EMPLOYER_RELATION_RE.test(rawLabel);
 
     if (!isTextarea && !openQuestion) {
-      // Personal identity
-      if (hasKeyword(matchText, ["first name", "given name", "forename", "fname"])) {
-        return { action: "fill", value: validStr(p.first_name), source: "personal.first_name" };
-      }
-      if (hasKeyword(matchText, ["last name", "surname", "family name", "lname"])) {
-        return { action: "fill", value: validStr(p.last_name), source: "personal.last_name" };
-      }
-      if (hasKeyword(matchText, ["full name", "applicant name", "your name", "legal name"]) || primary === "name" || matchText === "name") {
-        return { action: "fill", value: validStr(p.full_name), source: "personal.full_name" };
-      }
-      if (inputType === "email" || hasKeyword(matchText, ["email", "e mail"])) {
-        return { action: "fill", value: validStr(p.email), source: "personal.email" };
-      }
-      if (inputType === "tel" || hasKeyword(matchText, ["phone", "mobile", "telephone", "contact number", "whatsapp"])) {
-        return { action: "fill", value: validStr(p.phone), source: "personal.phone" };
-      }
-      if (hasKeyword(matchText, ["date of birth", "birth date", "birthdate", "dob", "birthday"])) {
-        return { action: "fill", value: validStr(formatDateForInput(p.date_of_birth, inputType)), source: "personal.date_of_birth" };
-      }
-      if (hasKeyword(matchText, ["linkedin"])) {
-        return { action: "fill", value: validStr(p.linkedin_url), source: "personal.linkedin_url" };
-      }
-      if (hasKeyword(matchText, ["github"])) {
-        return { action: "fill", value: validStr(p.github_url), source: "personal.github_url" };
-      }
-      if (hasKeyword(matchText, ["portfolio", "website", "homepage", "personal url", "orcid", "google scholar"])) {
-        return { action: "fill", value: validStr(p.portfolio_url), source: "personal.portfolio_url" };
-      }
-      if (hasKeyword(matchText, ["nationality", "citizenship"]) && !hasKeyword(matchText, ["authorized", "authorised", "eligible"])) {
-        return { action: "fill", value: validStr(p.nationality), source: "personal.nationality" };
+      // Personal identity (block Yes/No boolean prompts)
+      if (!isBooleanPrompt) {
+        if (hasKeyword(matchText, ["first name", "given name", "forename", "fname"])) {
+          return { action: "fill", value: validStr(p.first_name), source: "personal.first_name" };
+        }
+        if (hasKeyword(matchText, ["last name", "surname", "family name", "lname"])) {
+          return { action: "fill", value: validStr(p.last_name), source: "personal.last_name" };
+        }
+        if (hasKeyword(matchText, ["full name", "applicant name", "your name", "legal name"]) || primary === "name" || matchText === "name") {
+          return { action: "fill", value: validStr(p.full_name), source: "personal.full_name" };
+        }
+        if (inputType === "email" || hasKeyword(matchText, ["email", "e mail"])) {
+          return { action: "fill", value: validStr(p.email), source: "personal.email" };
+        }
+        if (hasKeyword(matchText, ["phone country code", "country code", "dial code", "calling code"])) {
+          const dial = extractDialCode(p.phone);
+          if (field.kind === "select" || field.kind === "aria_combobox") {
+            return { action: "fill", value: validStr(p.country || dial), source: "personal.country_dial" };
+          }
+          return { action: "fill", value: validStr(dial), source: "personal.dial_code" };
+        }
+        if (inputType === "tel" || hasKeyword(matchText, ["phone", "mobile", "telephone", "contact number", "whatsapp"])) {
+          const phoneVal = field.hasDialCodeSibling ? stripDialCode(p.phone) : p.phone;
+          return { action: "fill", value: validStr(phoneVal), source: "personal.phone" };
+        }
+        if (hasKeyword(matchText, ["date of birth", "birth date", "birthdate", "dob", "birthday"])) {
+          return { action: "fill", value: validStr(formatDateForInput(p.date_of_birth, inputType)), source: "personal.date_of_birth" };
+        }
+        if (hasKeyword(matchText, ["linkedin"])) {
+          return { action: "fill", value: validStr(p.linkedin_url), source: "personal.linkedin_url" };
+        }
+        if (hasKeyword(matchText, ["github"])) {
+          return { action: "fill", value: validStr(p.github_url), source: "personal.github_url" };
+        }
+        if (hasKeyword(matchText, ["portfolio", "website", "homepage", "personal url", "orcid", "google scholar"])) {
+          return { action: "fill", value: validStr(p.portfolio_url), source: "personal.portfolio_url" };
+        }
+        if (hasKeyword(matchText, ["nationality", "citizenship"]) && !hasKeyword(matchText, ["authorized", "authorised", "eligible"])) {
+          return { action: "fill", value: validStr(p.nationality), source: "personal.nationality" };
+        }
       }
 
-      // Address / Residence (exclude job/office/birth/host locations)
+      // Address / Residence (exclude job/office/birth/host locations and Yes/No checks)
       const isNonResidentialPlace =
         /\b(birth|passport|host|receiving|job|work|office|preferred|desired|relocat\w*|target|employer|company|university|interview)\b/.test(primary) ||
         /\b(job location|work location|preferred location|office location)\b/.test(sectionNorm);
-      if (!isNonResidentialPlace) {
+      if (!isNonResidentialPlace && !isBooleanPrompt) {
         if (hasKeyword(matchText, ["address line 2", "address 2", "apartment", "suite", "unit"])) {
           return { action: "fill", value: validStr(p.address_line2), source: "personal.address_line2" };
         }
@@ -528,8 +573,8 @@
         }
       }
 
-      // Education (exclude target/applying fields)
-      if (!targeting) {
+      // Education (exclude target/applying fields and Yes/No enrollment questions)
+      if (!targeting && !isBooleanPrompt) {
         if (hasKeyword(matchText, ["university", "institution", "college", "school", "institute"])) {
           return { action: "fill", value: validStr(edu.institution), source: "education.institution" };
         }
@@ -548,7 +593,11 @@
         if (hasKeyword(matchText, ["worst possible grade", "lowest possible grade", "minimum passing grade"])) {
           return { action: "none", value: null, source: "grade_min" };
         }
-        if (hasKeyword(matchText, ["cgpa", "gpa", "cpi", "grade point average", "cumulative grade", "average grade", "current grade", "grade", "percentage"]) && !hasKeyword(matchText, ["gate"])) {
+        if (
+          (hasKeyword(matchText, ["cgpa", "gpa", "cpi", "grade point average", "cumulative grade", "average grade", "current grade"]) ||
+            (inEdu && hasKeyword(matchText, ["grade", "percentage"]))) &&
+          !hasKeyword(matchText, ["gate"])
+        ) {
           return { action: "fill", value: gradeValue(edu, field, matchText), source: "education.gpa" };
         }
         if (hasKeyword(matchText, ["graduation year", "year of graduation", "passing year", "year of passing"])) {
@@ -556,18 +605,27 @@
         }
       }
 
-      // Scoped dates (Education vs Experience — ambiguous combined contexts do not guess)
-      if (hasKeyword(matchText, ["expected graduation", "graduation date"]) || (inEdu && !inExp && hasKeyword(matchText, ["end date", "completion date"]))) {
-        return { action: "fill", value: validStr(formatDateForInput(edu.end_date, inputType)), source: "education.end_date" };
+      // Scoped dates & split Month/Year pickers (Education vs Experience — ambiguous combined contexts do not guess)
+      const isMonthPart = hasKeyword(matchText, ["month", "start month", "end month", "from month", "to month", "graduation month"]);
+      const isYearPart = !isMonthPart && hasKeyword(matchText, ["year", "start year", "end year", "from year", "to year"]);
+      const formatSplitDate = (rawDate) => {
+        if (!isMonthPart && !isYearPart) return formatDateForInput(rawDate, inputType);
+        const parts = extractDateParts(rawDate);
+        if (isYearPart) return parts.year;
+        return field.kind === "select" || field.kind === "aria_combobox" ? (parts.monthName || parts.month) : parts.month;
+      };
+
+      if (hasKeyword(matchText, ["expected graduation", "graduation date", "graduation month"]) || (inEdu && !inExp && hasKeyword(matchText, ["end date", "completion date", "end month", "end year", "to month", "to year"]))) {
+        return { action: "fill", value: validStr(formatSplitDate(edu.end_date)), source: "education.end_date" };
       }
-      if (inEdu && !inExp && hasKeyword(matchText, ["start date", "from date"])) {
-        return { action: "fill", value: validStr(formatDateForInput(edu.start_date, inputType)), source: "education.start_date" };
+      if (inEdu && !inExp && hasKeyword(matchText, ["start date", "from date", "start month", "start year", "from month", "from year"])) {
+        return { action: "fill", value: validStr(formatSplitDate(edu.start_date)), source: "education.start_date" };
       }
-      if (inExp && !inEdu && hasKeyword(matchText, ["start date", "from date"])) {
-        return { action: "fill", value: validStr(formatDateForInput(exp.start_date, inputType)), source: "experience.start_date" };
+      if (inExp && !inEdu && hasKeyword(matchText, ["start date", "from date", "start month", "start year", "from month", "from year"])) {
+        return { action: "fill", value: validStr(formatSplitDate(exp.start_date)), source: "experience.start_date" };
       }
-      if (inExp && !inEdu && hasKeyword(matchText, ["end date", "to date"])) {
-        return { action: "fill", value: validStr(formatDateForInput(exp.end_date, inputType)), source: "experience.end_date" };
+      if (inExp && !inEdu && hasKeyword(matchText, ["end date", "to date", "end month", "end year", "to month", "to year"])) {
+        return { action: "fill", value: validStr(formatSplitDate(exp.end_date)), source: "experience.end_date" };
       }
 
       // Standardized test scores
@@ -664,7 +722,7 @@
     if (normLabel && field.kind !== "checkbox" && !isProtectedQaKey(normLabel)) {
       const cachedVal = validStr(qaCache[normLabel]);
       if (cachedVal && !isSensitiveFieldText(cachedVal) && !CONSENT_FIELD_RE.test(cachedVal)) {
-        if (field.tag === "textarea" || cachedVal.length > 120) {
+        if (field.tag === "textarea" || field.kind === "richtext" || cachedVal.length > 120) {
           return { action: "suggest", value: cachedVal, source: "custom_qa_cache" };
         }
         return { action: "fill", value: cachedVal, source: "custom_qa_cache" };
@@ -755,6 +813,9 @@
     PROSE_QUESTION_RE,
     isExcludedControl,
     formatDateForInput,
+    extractDateParts,
+    extractDialCode,
+    stripDialCode,
     degreeLevel,
     countryCanon,
     extractCountryCodes,

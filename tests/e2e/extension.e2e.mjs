@@ -82,7 +82,7 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
     }
   };
   fs.writeFileSync(profileJsonPath, JSON.stringify(baseProfile, null, 2));
-  fs.writeFileSync(validPdfPath, "%PDF-1.4\n%ApplyPilot E2E Resume\n");
+  fs.writeFileSync(validPdfPath, "%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
   fs.writeFileSync(badPdfPath, "NOT_A_PDF");
 
   // Start test HTTP servers:
@@ -280,11 +280,328 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
       return el && el.value === "United States";
     }, null, { timeout: 5000 });
 
+    // Test Template download, redacted Diagnostics, and 2-step Clear Local Data in a fresh popup pass
+    const diagPopup = await context.newPage();
+    await diagPopup.goto(`chrome-extension://${extId}/popup.html`);
+    const [dl] = await Promise.all([
+      diagPopup.waitForEvent("download"),
+      diagPopup.click("#btn-download-template")
+    ]);
+    assert.equal(dl.suggestedFilename(), "profile.example.json");
+
+    await diagPopup.locator("summary", { hasText: "Troubleshooting & Data" }).click();
+    await diagPopup.click("#btn-copy-diag");
+    await diagPopup.waitForFunction(() => Boolean(document.getElementById("diag-preview")?.textContent?.trim()));
+    const diagText = await diagPopup.textContent("#diag-preview");
+    const diagObj = JSON.parse(diagText);
+    assert.equal(diagObj.profileLoaded, true);
+    assert.deepEqual(diagObj.profileSectionsPresent.workAuthCountries.sort(), ["IN", "US"]);
+    assert.equal(diagObj.documents.resume_primary.present, true);
+    assert.equal(diagText.includes("jane.doe@example.edu"), false, "Diagnostics must redact PII email");
+    assert.equal(diagText.includes("411001"), false, "Diagnostics must redact PII postal code");
+
+    // Seed an IndexedDB conflict in legacy "iaf" DB ("docs" store), clear migration checkpoint, and re-run migration
+    await diagPopup.evaluate(async () => {
+      await new Promise((resolve, reject) => {
+        const req = indexedDB.open("iaf", 1);
+        req.onupgradeneeded = () => {
+          const ldb = req.result;
+          if (!ldb.objectStoreNames.contains("docs")) ldb.createObjectStore("docs");
+        };
+        req.onsuccess = () => {
+          const ldb = req.result;
+          const legacyBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<< /Legacy 1 >>\nendobj\n%%EOF\n").buffer;
+          const tx = ldb.transaction("docs", "readwrite");
+          tx.objectStore("docs").put({ filename: "legacy-alt.pdf", mimeType: "application/pdf", buffer: legacyBytes, updatedAt: 1000 }, "resume_alt");
+          tx.oncomplete = () => { ldb.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        req.onerror = () => reject(req.error);
+      });
+      const curBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<< /Current 2 >>\nendobj\n%%EOF\n").buffer;
+      await IAFDb.putDoc("resume_secondary", "current-sec.pdf", curBytes);
+      await new Promise((resolve, reject) => {
+        const req = indexedDB.open("IAFDocumentsDB", 3);
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction("migration_state", "readwrite");
+          tx.objectStore("migration_state").delete("legacy_iaf_v1");
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        req.onerror = () => reject(req.error);
+      });
+      await IAFDb.migrateLegacyDocs();
+    });
+    await diagPopup.reload();
+    await diagPopup.waitForFunction(() =>
+      /Document Migration Conflicts/i.test(document.getElementById("migration-conflicts-box")?.textContent || "")
+    );
+    await diagPopup.locator('#migration-conflicts-box button', { hasText: "Restore Legacy" }).click();
+    await diagPopup.waitForFunction(() =>
+      document.getElementById("status-resume_secondary")?.textContent === "legacy-alt.pdf"
+    );
+
+    // Clear Local Data (2-step arm + confirm; reload closed the collapsible so re-open it)
+    await diagPopup.locator("summary", { hasText: "Troubleshooting & Data" }).click();
+    await diagPopup.click("#btn-clear-all-data");
+    await diagPopup.waitForFunction(() => document.getElementById("btn-clear-all-data")?.classList.contains("armed"));
+    await diagPopup.click("#btn-clear-all-data");
+    await diagPopup.waitForFunction(() =>
+      document.getElementById("profile-summary")?.textContent === "Not loaded" &&
+      document.getElementById("status-resume_primary")?.textContent === "None"
+    );
+    await diagPopup.close();
+
     await formPage.close();
   } finally {
     if (context) await context.close();
     formServer.close();
     unpermittedServer.close();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(tmpFilesDir, { recursive: true, force: true });
+  }
+});
+
+test("Real Chromium E2E: ATS adapters (Greenhouse/Ashby/Workday controls) and cross-origin iframe isolation", async () => {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "applypilot-e2e-ats-"));
+  const tmpFilesDir = fs.mkdtempSync(path.join(os.tmpdir(), "applypilot-files-ats-"));
+  const profileJsonPath = path.join(tmpFilesDir, "profile.json");
+  const validPdfPath = path.join(tmpFilesDir, "resume.pdf");
+
+  const baseProfile = JSON.parse(fs.readFileSync(exampleProfilePath, "utf8"));
+  baseProfile.personal.postal_code = "411001";
+  baseProfile.custom_qa_cache = { "why do you want this internship": "I love building reliable tools." };
+  fs.writeFileSync(profileJsonPath, JSON.stringify(baseProfile, null, 2));
+  fs.writeFileSync(validPdfPath, "%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
+
+  const ATS_FIXTURE_HTML = `<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>
+    <form id="ats-form">
+      <div class="grecaptcha-badge">
+        <textarea id="gh-captcha" name="g-recaptcha-response"></textarea>
+      </div>
+      <div class="ashby-application-form-autofill-input-root">
+        <label for="ashby-drop">Autofill from resume</label>
+        <input id="ashby-drop" type="file" />
+      </div>
+      <div class="field-wrapper">
+        <span class="upload-label">Resume/CV</span>
+        <label for="gh-resume">Attach</label>
+        <input id="gh-resume" type="file" accept=".pdf" />
+      </div>
+      <div class="ashby-application-form-field-entry">
+        <label class="_label_1">First name</label>
+        <input id="ashby-fn" />
+      </div>
+      <div class="field-wrapper select-shell">
+        <label for="rs-country">Country</label>
+        <input id="rs-country" role="combobox" aria-autocomplete="list" aria-controls="rs-listbox" />
+        <input id="rs-dummy" tabindex="-1" />
+        <div id="rs-listbox" role="listbox" style="display:none">
+          <div role="option" class="select__option">Canada</div>
+          <div role="option" class="select__option">United States</div>
+        </div>
+      </div>
+      <div class="phone-input">
+        <select name="country_dial"><option value="+1">+1</option><option value="+91">+91</option></select>
+        <input id="gh-phone" autocomplete="tel-national" />
+      </div>
+      <div data-automation-id="formField-gradMonth">
+        <label for="wd-mo">Graduation Month</label>
+        <input id="wd-mo" />
+      </div>
+      <div data-automation-id="formField-gradYear">
+        <label for="wd-yr">Graduation Year</label>
+        <input id="wd-yr" />
+      </div>
+      <div class="ashby-application-form-field-entry">
+        <label>Why do you want this internship?</label>
+        <div id="ashby-rt" contenteditable="true" role="textbox"></div>
+      </div>
+      <button type="button" data-automation-id="select-button" aria-haspopup="listbox" aria-controls="wd-deg-list" id="wd-deg-btn" aria-label="Degree">Select One</button>
+      <ul id="wd-deg-list" role="listbox" style="display:none">
+        <li role="option" data-automation-id="promptOption">Bachelor's</li>
+        <li role="option" data-automation-id="promptOption">Master's</li>
+      </ul>
+    </form>
+    <script>
+      // React-Select behavior: blur immediately closes menu unless combobox keeps focus!
+      const rsInput = document.getElementById("rs-country");
+      const rsList = document.getElementById("rs-listbox");
+      rsInput.addEventListener("focus", () => { rsList.style.display = "block"; });
+      rsInput.addEventListener("blur", () => { rsList.style.display = "none"; });
+      rsList.querySelectorAll('[role="option"]').forEach((opt) => {
+        opt.addEventListener("click", () => {
+          rsInput.value = opt.textContent;
+          rsList.style.display = "none";
+        });
+      });
+
+      const wdBtn = document.getElementById("wd-deg-btn");
+      const wdList = document.getElementById("wd-deg-list");
+      wdBtn.addEventListener("click", () => { wdList.style.display = "block"; });
+      wdList.querySelectorAll('[role="option"]').forEach((opt) => {
+        opt.addEventListener("click", () => {
+          wdBtn.textContent = opt.textContent;
+          wdList.style.display = "none";
+        });
+      });
+    </script>
+  </body></html>`;
+
+  const IFRAME_CHILD_HTML = `<!DOCTYPE html><html><body><form>
+    <label for="if-fn">First name</label><input id="if-fn" name="first_name" />
+  </form></body></html>`;
+
+  let blockedPort = 0;
+  const blockedServer = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(IFRAME_CHILD_HTML);
+  });
+
+  await new Promise((resolve) => blockedServer.listen(0, "localhost", resolve));
+  blockedPort = blockedServer.address().port;
+  const dualServer = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    if (req.url === "/ats.html") { res.end(ATS_FIXTURE_HTML); return; }
+    if (req.url === "/iframe-form.html") { res.end(IFRAME_CHILD_HTML); return; }
+    if (req.url === "/embed.html") {
+      res.end(`<!DOCTYPE html><html><body>
+        <h1>Company Careers Portal</h1>
+        <iframe src="https://boards.greenhouse.io/acme/jobs/123"></iframe>
+        <iframe src="https://jobs.lever.co/acme/456"></iframe>
+        <iframe src="https://tracker.ads.example/pixel"></iframe>
+        <iframe id="same-origin-frame" src="http://127.0.0.1:8765/iframe-form.html"></iframe>
+        <iframe id="non-ats-cross-frame" src="http://localhost:8765/iframe-form.html"></iframe>
+        <iframe id="blocked-frame" src="http://localhost:${blockedPort}/iframe-form.html"></iframe>
+      </body></html>`);
+      return;
+    }
+    res.end("<html><body>Plain Page</body></html>");
+  });
+  await new Promise((resolve) => dualServer.listen(8765, resolve));
+
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: "chromium",
+      headless: true,
+      args: [
+        `--disable-extensions-except=${extDir}`,
+        `--load-extension=${extDir}`
+      ]
+    });
+    // Prevent any real outbound network traffic for mocked ATS iframe srcs
+    await context.route(/^https:\/\/(boards\.greenhouse\.io|jobs\.lever\.co|tracker\.ads\.example)\//, (route) =>
+      route.fulfill({ status: 200, contentType: "text/html", body: "<html><body></body></html>" })
+    );
+
+    let [sw] = context.serviceWorkers();
+    if (!sw) sw = await context.waitForEvent("serviceworker");
+    const extId = new URL(sw.url()).host;
+
+    const setupPopup = await context.newPage();
+    await setupPopup.goto(`chrome-extension://${extId}/popup.html`);
+    await setupPopup.setInputFiles("#import-profile", profileJsonPath);
+    await setupPopup.waitForFunction(() => document.getElementById("profile-summary")?.textContent === "Jane Doe");
+    await setupPopup.click("details.collapsible summary");
+    await setupPopup.setInputFiles('input[data-doc-key="resume_primary"]', validPdfPath);
+    await setupPopup.waitForFunction(() =>
+      document.getElementById("status-resume_primary")?.textContent === "resume.pdf"
+    );
+    await setupPopup.close();
+
+    // Part A: Realistic ATS DOM & controls
+    const atsPage = await context.newPage();
+    await atsPage.goto("http://127.0.0.1:8765/ats.html");
+    const atsTabId = await sw.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ url: "http://127.0.0.1:8765/ats.html" });
+      return tab.id;
+    });
+    const trig = await context.newPage();
+    await trig.goto(`chrome-extension://${extId}/popup.html`);
+    const resAts = await trig.evaluate((tabId) =>
+      new Promise((resolve) => chrome.runtime.sendMessage({ type: "START_AUTOFILL", tabId, injectFirst: true }, resolve))
+    , atsTabId);
+    assert.equal(resAts.ok, true);
+    await trig.close();
+    await atsPage.bringToFront();
+
+    await atsPage.waitForFunction(() => {
+      const resume = document.getElementById("gh-resume");
+      return document.getElementById("rs-country")?.value === "United States" &&
+        document.getElementById("wd-deg-btn")?.textContent === "Master's" &&
+        resume && resume.files && resume.files.length === 1;
+    }, null, { timeout: 6000 });
+
+    assert.equal(await atsPage.inputValue("#gh-captcha"), "");
+    assert.equal(await atsPage.inputValue("#rs-dummy"), "");
+    assert.equal(await atsPage.inputValue("#ashby-fn"), "Jane");
+    assert.equal(await atsPage.inputValue("#gh-phone"), "555-010-2030");
+    assert.equal(await atsPage.inputValue("#wd-mo"), "05");
+    assert.equal(await atsPage.inputValue("#wd-yr"), "2027");
+    const ashbyDropFiles = await atsPage.evaluate(() => document.getElementById("ashby-drop").files.length);
+    assert.equal(ashbyDropFiles, 0, "Ashby resume parser dropzone must not be auto-populated");
+    const rtSuggested = await atsPage.evaluate(() => document.getElementById("ashby-rt").classList.contains("iaf-suggested"));
+    assert.equal(rtSuggested, true, "Rich-text contenteditable must receive suggestion highlight only");
+    await atsPage.close();
+
+    // Part B: Cross-origin ATS iframe detection, native permission gating, and frame isolation
+    const plainPage = await context.newPage();
+    await plainPage.goto("http://127.0.0.1:8765/plain.html");
+    const plainTabId = await sw.evaluate(async () => (await chrome.tabs.query({ url: "http://127.0.0.1:8765/plain.html" }))[0].id);
+
+    const permPopup = await context.newPage();
+    await permPopup.goto(`chrome-extension://${extId}/popup.html`);
+    const plainDet = await permPopup.evaluate((tabId) =>
+      new Promise((resolve) => chrome.runtime.sendMessage({ type: "DETECT_TAB_ATS", tabId }, resolve))
+    , plainTabId);
+    assert.deepEqual(plainDet.origins, []);
+    await plainPage.close();
+
+    const embedPage = await context.newPage();
+    await embedPage.goto("http://127.0.0.1:8765/embed.html");
+    const embedTabId = await sw.evaluate(async () => (await chrome.tabs.query({ url: "http://127.0.0.1:8765/embed.html" }))[0].id);
+
+    const embedDet = await permPopup.evaluate((tabId) =>
+      new Promise((resolve) => chrome.runtime.sendMessage({ type: "DETECT_TAB_ATS", tabId }, resolve))
+    , embedTabId);
+    assert.deepEqual(embedDet.origins.sort(), ["https://boards.greenhouse.io/*", "https://jobs.lever.co/*"]);
+
+    // Verify optional ATS origins are NOT granted upfront and native prompt cannot auto-approve without user gesture
+    const permCheck = await permPopup.evaluate(async () => {
+      const before = await chrome.permissions.contains({ origins: ["https://boards.greenhouse.io/*"] });
+      const race = await Promise.race([
+        chrome.permissions.request({ origins: ["https://boards.greenhouse.io/*"] }).then((v) => ({ resolved: v })),
+        new Promise((r) => setTimeout(() => r({ pendingNativeDialog: true }), 400))
+      ]);
+      const after = await chrome.permissions.contains({ origins: ["https://boards.greenhouse.io/*"] });
+      return { before, race, after };
+    });
+    assert.equal(permCheck.before, false);
+    assert.equal(permCheck.race.pendingNativeDialog || permCheck.race.resolved === false, true);
+    assert.equal(permCheck.after, false);
+
+    // Verify same-origin iframe fills while cross-origin non-ATS and unpermitted frames remain isolated
+    const embedStart = await permPopup.evaluate((tabId) =>
+      new Promise((resolve) => chrome.runtime.sendMessage({ type: "START_AUTOFILL", tabId, injectFirst: true }, resolve))
+    , embedTabId);
+    assert.equal(embedStart.ok, true);
+    await permPopup.close();
+
+    const sameOriginFrame = embedPage.frame({ url: "http://127.0.0.1:8765/iframe-form.html" });
+    const nonAtsCrossFrame = embedPage.frame({ url: "http://localhost:8765/iframe-form.html" });
+    const blockedFrame = embedPage.frame({ url: `http://localhost:${blockedPort}/iframe-form.html` });
+    await sameOriginFrame.waitForFunction(() => document.getElementById("if-fn")?.value === "Jane", null, { timeout: 5000 });
+    await embedPage.waitForTimeout(300);
+    assert.equal(await nonAtsCrossFrame.inputValue("#if-fn"), "", "Non-ATS cross-origin frame (even on localhost:8765) must be denied GET_RUN_PROFILE");
+    assert.equal(await blockedFrame.inputValue("#if-fn"), "", "Unpermitted cross-origin iframe must not be injected or filled");
+
+    await embedPage.close();
+  } finally {
+    if (context) await context.close();
+    blockedServer.close();
+    try { dualServer.close(); } catch (_e) {}
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }

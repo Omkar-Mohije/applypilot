@@ -96,11 +96,25 @@ def atomic_write_json(path: Path, payload: dict) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
             fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     except Exception:
         if tmp.exists():
             tmp.unlink()
         raise
+
+
+def is_valid_pdf_bytes(blob: bytes) -> bool:
+    if not blob or len(blob) < 12 or len(blob) > MAX_DOC_BYTES:
+        return False
+    if not blob.startswith(b"%PDF-"):
+        return False
+    head = blob[:2048]
+    if re.search(rb"\b\d+\s+\d+\s+obj\b", head) or b"xref" in head:
+        if b"%%EOF" not in blob[-1024:]:
+            return False
+    return True
 
 
 def load_profile_dict(profile_path: Path) -> dict:
@@ -200,8 +214,8 @@ def make_handler(cfg):
                     except OSError:
                         self._send_json(500, {"error": "Cannot read document"})
                         return
-                    if not blob.startswith(b"%PDF-"):
-                        self._send_json(415, {"error": "Document is not a valid PDF"})
+                    if not is_valid_pdf_bytes(blob):
+                        self._send_json(415, {"error": "Document is not a valid or complete PDF"})
                         return
                     self._send_bytes(200, blob, "application/pdf", {"X-Filename": filename})
                     return
@@ -238,7 +252,10 @@ def make_handler(cfg):
                 return
 
             try:
-                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                raw_body = self.rfile.read(length)
+                if len(raw_body) != length:
+                    raise ValueError("Truncated body")
+                body = json.loads(raw_body.decode("utf-8"))
                 if not isinstance(body, dict):
                     raise ValueError("Body must be JSON object")
                 question = normalize_text(str(body["question"]))

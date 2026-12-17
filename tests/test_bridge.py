@@ -14,9 +14,10 @@ docs = tmp / "docs"
 docs.mkdir()
 profile_path = tmp / "profile.json"
 profile_path.write_text(json.dumps({"personal": {"full_name": "Test User"}}), encoding="utf-8")
-(docs / "resume_primary.pdf").write_bytes(b"%PDF-1.4 test")
+(docs / "resume_primary.pdf").write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
 (docs / "resume_secondary.pdf").write_bytes(b"NOT_A_PDF_FILE")
 (docs / "cover_letter.pdf").write_bytes(b"%PDF-1.4 " + b"A" * (8 * 1024 * 1024 + 32))
+(docs / "transcript.pdf").write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")
 token_path = tmp / "token"
 token_path.write_text("secret-token\n", encoding="utf-8")
 
@@ -87,6 +88,7 @@ try:
     assert status == 200 and pdf.startswith(b"%PDF")
     assert hdrs.get("X-Filename") == "resume_primary.pdf"
     assert call("/document/resume_secondary", headers=ok_hdr)[0] == 415
+    assert call("/document/transcript", headers=ok_hdr)[0] == 415
     assert call("/document/cover_letter", headers=ok_hdr)[0] == 413
     assert call("/document/..%2fprofile", headers=ok_hdr)[0] == 404
     assert call("/document/other", headers=ok_hdr)[0] == 404

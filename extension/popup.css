@@ -156,6 +156,65 @@ button:hover, .file-btn:hover { opacity: 0.9; }
 .pdf-item { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
 .pdf-item input { font-size: 10.5px; }
 
+.doc-size-badge {
+  font-size: 10px;
+  color: #64748b;
+  font-weight: 500;
+}
+
+.info-banner {
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  color: #0369a1;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  margin-bottom: 6px;
+}
+
+.conflict-box {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  border-radius: 6px;
+  padding: 7px 8px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  margin-bottom: 9px;
+}
+
+.conflict-item {
+  border-top: 1px solid #fde68a;
+  padding-top: 5px;
+  margin-top: 5px;
+}
+.conflict-item:first-child { border-top: none; padding-top: 0; margin-top: 0; }
+.conflict-actions { display: flex; gap: 5px; margin-top: 4px; }
+
+.btn-danger-outline {
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+.btn-danger-outline.armed {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.diag-preview {
+  margin: 4px 0 0;
+  padding: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  font-size: 10px;
+  max-height: 96px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .policy-footer {
   background: #ecfdf5;
   border: 1px solid #a7f3d0;

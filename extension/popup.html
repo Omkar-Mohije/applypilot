@@ -52,43 +52,49 @@
         <span class="profile-tag" id="profile-summary">Not loaded</span>
       </div>
       <div id="profile-warn" style="font-size:11px; color:#b45309; margin-bottom:6px; display:none;"></div>
+      <div id="onboarding-tip" class="info-banner" style="display:none;">
+        New here? Click <strong>Template</strong>, fill your details offline, then <strong>Load JSON</strong> &amp; upload PDFs below.
+      </div>
       <div class="btn-row">
         <label class="btn-small file-btn">
           Load JSON
           <input type="file" id="import-profile" accept=".json,application/json" hidden />
         </label>
         <button id="btn-export-profile" class="btn-small">Export JSON</button>
-        <button id="btn-sync-bridge" class="btn-small" title="Pull profile from authenticated local bridge">Bridge Sync</button>
+        <button id="btn-download-template" class="btn-small" title="Download starter profile.example.json">Template</button>
+        <button id="btn-sync-bridge" class="btn-small" title="Pull profile from authenticated local bridge">Bridge</button>
       </div>
     </div>
+
+    <div id="migration-conflicts-box" class="conflict-box" style="display:none;"></div>
 
     <details class="collapsible">
       <summary>Documents (Stored in IndexedDB)</summary>
       <div class="pdf-grid">
         <div class="pdf-item">
           <div class="row-between">
-            <span><span id="label-resume_primary">Primary Resume</span>: <strong id="status-resume_primary">None</strong></span>
+            <span><span id="label-resume_primary">Primary Resume</span>: <strong id="status-resume_primary">None</strong> <span class="doc-size-badge" id="meta-resume_primary"></span></span>
             <button class="btn-link" data-del-key="resume_primary">Remove</button>
           </div>
           <input type="file" data-doc-key="resume_primary" accept="application/pdf" />
         </div>
         <div class="pdf-item">
           <div class="row-between">
-            <span><span id="label-resume_secondary">Secondary Resume</span>: <strong id="status-resume_secondary">None</strong></span>
+            <span><span id="label-resume_secondary">Secondary Resume</span>: <strong id="status-resume_secondary">None</strong> <span class="doc-size-badge" id="meta-resume_secondary"></span></span>
             <button class="btn-link" data-del-key="resume_secondary">Remove</button>
           </div>
           <input type="file" data-doc-key="resume_secondary" accept="application/pdf" />
         </div>
         <div class="pdf-item">
           <div class="row-between">
-            <span><span id="label-cover_letter">Cover / Motivation Letter</span>: <strong id="status-cover_letter">None</strong></span>
+            <span><span id="label-cover_letter">Cover / Motivation Letter</span>: <strong id="status-cover_letter">None</strong> <span class="doc-size-badge" id="meta-cover_letter"></span></span>
             <button class="btn-link" data-del-key="cover_letter">Remove</button>
           </div>
           <input type="file" data-doc-key="cover_letter" accept="application/pdf" />
         </div>
         <div class="pdf-item">
           <div class="row-between">
-            <span><span id="label-transcript">Transcript</span>: <strong id="status-transcript">None</strong></span>
+            <span><span id="label-transcript">Transcript</span>: <strong id="status-transcript">None</strong> <span class="doc-size-badge" id="meta-transcript"></span></span>
             <button class="btn-link" data-del-key="transcript">Remove</button>
           </div>
           <input type="file" data-doc-key="transcript" accept="application/pdf" />
@@ -104,6 +110,17 @@
         <label class="field-label" for="bridge-token">Bridge Token (X-Bridge-Token)</label>
         <input type="password" id="bridge-token" class="text-input" placeholder="Paste token from bridge/server.py" />
         <button id="btn-save-bridge" class="btn-small" style="width: 100%;">Save Bridge Settings</button>
+      </div>
+    </details>
+
+    <details class="collapsible">
+      <summary>Troubleshooting &amp; Data</summary>
+      <div class="bridge-box">
+        <div class="btn-row">
+          <button id="btn-copy-diag" class="btn-small" type="button">Copy Diagnostics</button>
+          <button id="btn-clear-all-data" class="btn-small btn-danger-outline" type="button">Clear Local Data</button>
+        </div>
+        <pre id="diag-preview" class="diag-preview" style="display:none;"></pre>
       </div>
     </details>
 

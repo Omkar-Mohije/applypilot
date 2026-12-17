@@ -3,6 +3,7 @@ importScripts("lib/profile.js", "lib/permissions.js", "lib/db.js");
 const CONTENT_SCRIPT_FILES = [
   "lib/profile.js",
   "lib/permissions.js",
+  "lib/ats_adapters.js",
   "lib/matcher.js",
   "lib/dom_context.js",
   "lib/hud.js",
@@ -71,7 +72,12 @@ function isAuthorizedFrame(sender) {
   }
   if (!/^https?:\/\//i.test(topOrigin)) return false;
   if (sender.frameId === 0) return true;
-  const frameOrigin = sender.origin || "";
+  let frameOrigin = sender.origin || "";
+  if (!frameOrigin && sender.url) {
+    try {
+      frameOrigin = new URL(sender.url).origin;
+    } catch (_e) {}
+  }
   return frameOrigin === topOrigin || IAFPermissions.isAllowedAtsOrigin(frameOrigin);
 }
 
@@ -112,19 +118,36 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-async function injectScripts(tabId) {
+async function injectScripts(tabId, allFrames = true) {
+  const target = allFrames ? { tabId, allFrames: true } : { tabId, frameIds: [0] };
   try {
     await chrome.scripting.insertCSS({
-      target: { tabId, allFrames: true },
+      target,
       files: ["overlay.css"]
     });
-  } catch (_err) {
-    // Non-fatal if CSS already applied or restricted subframe skipped
-  }
+  } catch (_err) {}
   await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
+    target,
     files: CONTENT_SCRIPT_FILES
   });
+}
+
+async function readBoundedPdfResponse(res) {
+  const clHeader = res.headers?.get?.("Content-Length");
+  if (clHeader !== null && clHeader !== undefined) {
+    const cl = Number(clHeader);
+    if (Number.isFinite(cl) && cl > IAFProfile.MAX_PDF_BYTES) {
+      return { ok: false, error: "Document exceeds 8 MB limit" };
+    }
+  }
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength > IAFProfile.MAX_PDF_BYTES) {
+    return { ok: false, error: "Document exceeds 8 MB limit" };
+  }
+  if (!IAFProfile.isValidPdfBytes(buf)) {
+    return { ok: false, error: "Invalid or corrupted PDF payload" };
+  }
+  return { ok: true, buffer: buf };
 }
 
 async function startupTasks() {
@@ -169,7 +192,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
         const tabId = msg.tabId;
         if (!tabId) { sendResponse({ ok: false, error: "No active tab" }); return; }
-        await injectScripts(tabId);
+        await injectScripts(tabId, false);
         await chrome.tabs.sendMessage(tabId, { type: "SHOW_HUD" }, { frameId: 0 });
         sendResponse({ ok: true });
         return;
@@ -179,9 +202,38 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
         const tabId = msg.tabId;
         if (!tabId) { sendResponse({ ok: false, origins: [] }); return; }
-        await injectScripts(tabId);
-        const res = await chrome.tabs.sendMessage(tabId, { type: "DETECT_ATS_IFRAMES" }, { frameId: 0 }).catch(() => null);
-        sendResponse({ ok: true, origins: res?.origins || [] });
+        // Only inspect top frame (frameIds: [0]) without injecting autofill scripts into subframes
+        await chrome.scripting.executeScript({
+          target: { tabId, frameIds: [0] },
+          files: ["lib/permissions.js"]
+        });
+        const [res] = await chrome.scripting.executeScript({
+          target: { tabId, frameIds: [0] },
+          func: () => {
+            const perms = globalThis.IAFPermissions;
+            if (!perms) return [];
+            const topOrigin = location.origin;
+            const origins = new Set();
+            const walk = (node) => {
+              if (!node || !node.querySelectorAll) return;
+              node.querySelectorAll("iframe").forEach((iframe) => {
+                const src = iframe.getAttribute("src") || "";
+                if (!src || src === "about:blank") return;
+                try {
+                  const abs = new URL(src, location.href).href;
+                  const pat = perms.getAtsOriginPatternForFrameUrl(abs, topOrigin);
+                  if (pat) origins.add(pat);
+                } catch (_e) {}
+              });
+              node.querySelectorAll("*").forEach((el) => {
+                if (el.shadowRoot) walk(el.shadowRoot);
+              });
+            };
+            walk(document);
+            return Array.from(origins);
+          }
+        });
+        sendResponse({ ok: true, origins: Array.isArray(res?.result) ? res.result : [] });
         return;
       }
 
@@ -193,7 +245,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const tabId = isExtensionPageSender(sender) ? msg.tabId : sender.tab.id;
         if (!tabId) { sendResponse({ ok: false, error: "No active tab" }); return; }
         if (msg.injectFirst) {
-          await injectScripts(tabId);
+          await injectScripts(tabId, true);
         }
         const { runId, runToken } = mintRunToken(tabId);
         await chrome.tabs.sendMessage(tabId, { type: "PREPARE_RUN", runId }, { frameId: 0 }).catch(() => {});
@@ -277,31 +329,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           try {
             const res = await bridgeFetch(`/document/${encodeURIComponent(docKey)}`, { method: "GET" }, 2000);
             if (res.ok) {
-              const buf = await res.arrayBuffer();
-              if (IAFProfile.isValidPdfBytes(buf)) {
+              const bounded = await readBoundedPdfResponse(res);
+              if (bounded.ok) {
                 const filename = res.headers.get("X-Filename") || `${docKey}.pdf`;
-                sendResponse({ ok: true, filename, base64: arrayBufferToBase64(buf), source: "bridge" });
+                sendResponse({ ok: true, filename, base64: arrayBufferToBase64(bounded.buffer), source: "bridge" });
                 return;
               }
+              sendResponse({ ok: false, error: bounded.error });
+              return;
             }
-          } catch (_err) {
-            // Bridge offline
-          }
+          } catch (_err) {}
         }
 
         // 3. Optional local bundled/<docKey>.pdf fallback (git-ignored)
         try {
           const res = await fetch(chrome.runtime.getURL(`bundled/${docKey}.pdf`));
           if (res.ok) {
-            const buf = await res.arrayBuffer();
-            if (IAFProfile.isValidPdfBytes(buf)) {
-              sendResponse({ ok: true, filename: `${docKey}.pdf`, base64: arrayBufferToBase64(buf), source: "bundled" });
+            const bounded = await readBoundedPdfResponse(res);
+            if (bounded.ok) {
+              sendResponse({ ok: true, filename: `${docKey}.pdf`, base64: arrayBufferToBase64(bounded.buffer), source: "bundled" });
               return;
             }
           }
-        } catch (_err) {
-          // Not bundled
-        }
+        } catch (_err) {}
 
         sendResponse({ ok: false, error: `Document '${docKey}' not uploaded.` });
         return;
@@ -315,11 +365,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
 
-      if (msg.type === "APPLY_QA_IN_FRAME") {
+      if (msg.type === "APPLY_QA_IN_FRAME" || msg.type === "FOCUS_FIELD") {
         const tabId = sender?.tab?.id;
         if (!tabId || sender.frameId !== 0) { sendResponse({ ok: false }); return; }
-        await chrome.tabs.sendMessage(tabId, msg.payload).catch(() => {});
-        sendResponse({ ok: true });
+        const entry = activeRunTokens.get(tabId);
+        const fToken = msg.frameToken || msg.payload?.frameToken;
+        const reg = fToken && entry ? entry.frameRegistrations.get(fToken) : null;
+        const opts = reg ? { frameId: reg.frameId } : undefined;
+        const res = await chrome.tabs.sendMessage(tabId, msg.payload, opts).catch(() => null);
+        sendResponse(res || { ok: true });
         return;
       }
 
@@ -375,6 +429,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return { ok: false, error: `Bridge returned HTTP ${res.status}` };
           }
           const bridgeRaw = await res.json();
+          if (!bridgeRaw || typeof bridgeRaw !== "object" || Array.isArray(bridgeRaw)) {
+            return { ok: false, error: "Bridge returned invalid profile JSON object" };
+          }
           const { profile: existing } = await chrome.storage.local.get("profile");
           if (existing?.custom_qa_cache) {
             bridgeRaw.custom_qa_cache = { ...(bridgeRaw.custom_qa_cache || {}), ...existing.custom_qa_cache };
@@ -384,6 +441,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return { ok: true, profile, warnings, source: "bridge" };
         });
         sendResponse(result);
+        return;
+      }
+
+      if (msg.type === "CLEAR_ALL_DATA") {
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
+        await withProfileLock(async () => {
+          await chrome.storage.local.clear();
+          await IAFDb.clearAllDocs();
+          activeRunTokens.clear();
+        });
+        sendResponse({ ok: true });
         return;
       }
 
@@ -429,7 +497,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
 
-        // Consume immediately to prevent duplicate / replayed writes
         entry.consumedQaKeys.add(consumeKey);
         reg.items.delete(elId);
 

@@ -20,9 +20,9 @@
     getGroupLabel,
     outlinePath,
     ancestorHints,
-    collectEmbeddedAtsOrigins,
     scanControls
   } = globalThis.IAFDom;
+  const Adapters = globalThis.IAFAdapters;
   const { createHudController } = globalThis.IAFHud;
 
   const IS_TOP = window === window.top;
@@ -91,27 +91,45 @@
     sr.addEventListener("change", onUserChange, true);
   }
 
-  function setNativeValue(el, value) {
+  function setInputValueCore(el, value, dispatchBlur) {
     try { el.focus({ preventScroll: true }); } catch (_e) {}
     el.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
 
-    const proto = el.tagName.toLowerCase() === "textarea"
-      ? HTMLTextAreaElement.prototype
-      : el.tagName.toLowerCase() === "select"
-        ? HTMLSelectElement.prototype
-        : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-    if (setter) setter.call(el, value);
-    else el.value = value;
-
-    try {
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: String(value), inputType: "insertText" }));
-    } catch (_e) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === "div" && el.getAttribute("contenteditable") === "true") {
+      el.textContent = String(value);
       el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    } else {
+      const proto = tag === "textarea"
+        ? HTMLTextAreaElement.prototype
+        : tag === "select"
+          ? HTMLSelectElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) setter.call(el, value);
+      else el.value = value;
+
+      try {
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: String(value), inputType: "insertText" }));
+      } catch (_e) {
+        el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+      }
+      el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
     }
-    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-    el.dispatchEvent(new FocusEvent("blur", { bubbles: true, composed: true }));
-    el.dispatchEvent(new FocusEvent("focusout", { bubbles: true, composed: true }));
+
+    if (dispatchBlur) {
+      el.dispatchEvent(new FocusEvent("blur", { bubbles: true, composed: true }));
+      el.dispatchEvent(new FocusEvent("focusout", { bubbles: true, composed: true }));
+    }
+  }
+
+  function setNativeValue(el, value) {
+    setInputValueCore(el, value, true);
+  }
+
+  function setSearchValueWithoutBlur(el, value) {
+    // React-Select, Workday, and Ashby comboboxes close their popup list on blur/focusout.
+    setInputValueCore(el, value, false);
   }
 
   function realClick(el) {
@@ -140,21 +158,9 @@
     return sameValue(el.value, value, type);
   }
 
-  function listboxFor(el) {
-    const ids = `${el.getAttribute("aria-controls") || ""} ${el.getAttribute("aria-owns") || ""}`.trim();
-    if (!ids) return null;
-    const rootNode = el.getRootNode();
-    for (const id of ids.split(/\s+/)) {
-      const lb = (rootNode && rootNode.getElementById ? rootNode.getElementById(id) : null) || document.getElementById(id);
-      if (lb) return lb;
-    }
-    return null;
-  }
-
   function visibleComboboxOptions(comboboxEl) {
-    const lb = listboxFor(comboboxEl);
-    const els = lb
-      ? Array.from(lb.querySelectorAll('[role="option"], li'))
+    const els = Adapters
+      ? Adapters.findComboboxOptionElements(comboboxEl, document, (d, sel) => querySelectorAllDeep(d, sel, prepareShadowRoot))
       : querySelectorAllDeep(document, '[role="option"], [role="listbox"] li', prepareShadowRoot);
     return els.filter((o) => globalThis.IAFDom.isVisible(o));
   }
@@ -165,10 +171,10 @@
     let stable = 0;
     let found = [];
 
+    const hasControls = Boolean(comboboxEl.getAttribute("aria-controls") || comboboxEl.getAttribute("aria-owns"));
     while (Date.now() - started < timeoutMs) {
-      const hasListbox = Boolean(listboxFor(comboboxEl));
       const all = visibleComboboxOptions(comboboxEl);
-      found = hasListbox ? all : all.filter((o) => !preExistingSet.has(o));
+      found = hasControls ? all : all.filter((o) => !preExistingSet.has(o));
       if (found.length && found.length === lastCount) {
         stable += 1;
         if (stable >= 2) return found;
@@ -186,6 +192,12 @@
 
     if (field.kind === "text" || field.kind === "textarea") {
       return setAndVerify(field.el, strVal, field.type);
+    }
+
+    if (field.kind === "richtext") {
+      setInputValueCore(field.el, strVal, true);
+      await sleep(30);
+      return normalizeText(field.el.textContent) === normalizeText(strVal);
     }
 
     if (field.kind === "select") {
@@ -226,10 +238,22 @@
       const preExisting = new Set(visibleComboboxOptions(field.el));
 
       try { field.el.focus({ preventScroll: true }); } catch (_e) {}
+      if (field.el.ownerDocument.activeElement !== field.el) {
+        field.el.dispatchEvent(new FocusEvent("focus", { bubbles: false, composed: true }));
+      }
       realClick(field.el);
-      if (isInput) setNativeValue(field.el, strVal);
+      if (isInput) {
+        setSearchValueWithoutBlur(field.el, strVal);
+      } else {
+        field.el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      }
 
-      const optionEls = await waitForComboboxOptions(field.el, preExisting, 1500);
+      let optionEls = await waitForComboboxOptions(field.el, preExisting, 1500);
+      if (!optionEls.length && isInput) {
+        field.el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+        optionEls = await waitForComboboxOptions(field.el, preExisting, 600);
+      }
+
       const opts = optionEls.map((el) => ({
         el,
         value: cleanText(el.innerText || el.textContent),
@@ -238,6 +262,7 @@
       const match = chooseBestOption(opts, strVal);
       if (match) {
         realClick(match.el);
+        await sleep(50);
         return true;
       }
 
@@ -256,6 +281,7 @@
       return true;
     }
     if (field.kind === "textarea") return Boolean((field.el.value || "").trim());
+    if (field.kind === "richtext") return Boolean((field.el.textContent || "").trim());
     if (field.kind === "select") {
       const val = (field.el.value || "").trim();
       if (!val) return false;
@@ -270,7 +296,7 @@
       if (field.el.tagName.toLowerCase() === "input") return Boolean((field.el.value || "").trim());
       const txt = normalizeText(field.el.innerText || field.el.textContent);
       const ph = normalizeText(field.placeholder || field.label);
-      return Boolean(txt) && txt !== ph && !["select", "choose", "please select"].includes(txt);
+      return Boolean(txt) && txt !== ph && !["select", "choose", "please select", "select an option", "select one", "select"].includes(txt);
     }
     if (field.kind === "file") return Boolean(field.el.files && field.el.files.length > 0);
     return false;
@@ -278,9 +304,8 @@
 
   function decodeBase64ToBytes(base64) {
     const str = String(base64 || "");
-    // Estimate decoded length before allocating to reject oversized payloads safely
     const estimatedBytes = Math.floor((str.length * 3) / 4);
-    if (estimatedBytes < 5 || estimatedBytes > MAX_PDF_BYTES + 16) {
+    if (estimatedBytes < 12 || estimatedBytes > MAX_PDF_BYTES + 16) {
       throw new Error("PDF exceeds size bounds");
     }
     const binary = atob(str);
@@ -290,7 +315,7 @@
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
     if (!isValidPdfBytes(bytes)) {
-      throw new Error("Invalid PDF signature");
+      throw new Error("Invalid or truncated PDF signature");
     }
     return bytes;
   }
@@ -358,14 +383,25 @@
     }
   }
 
+  function skipReasonText(source) {
+    switch (source) {
+      case "consent_guard": return "consent/legal checkbox (manual only)";
+      case "checkbox_guard": return "checkbox (never auto-checked)";
+      case "other_person_guard": return "referee/emergency contact section";
+      case "demographic_guard": return "demographic field without explicit profile value";
+      case "excluded": return "sensitive credential or search control";
+      default: return "safety guard";
+    }
+  }
+
   let stepObserver = null;
   let stepNotifyTimer = null;
 
   function nodeHasFormControl(node) {
     if (!node || node.nodeType !== 1) return false;
     if (node.id === "iaf-hud-host") return false;
-    if (node.matches?.("input, select, textarea, iframe, [role='combobox'], [role='radiogroup']")) return true;
-    return Boolean(node.querySelector?.("input, select, textarea, iframe, [role='combobox'], [role='radiogroup']"));
+    if (node.matches?.("input, select, textarea, iframe, [role='combobox'], [role='radiogroup'], button[aria-haspopup='listbox'], [contenteditable='true']")) return true;
+    return Boolean(node.querySelector?.("input, select, textarea, iframe, [role='combobox'], [role='radiogroup'], button[aria-haspopup='listbox'], [contenteditable='true']"));
   }
 
   function startStepObserver() {
@@ -406,33 +442,42 @@
     onClose: () => {
       stopStepObserver();
     },
-    onInsertSuggestion: (item) => {
+    onFocusField: (item) => {
       safeSendMessage({
+        type: "FOCUS_FIELD",
+        payload: { type: "FOCUS_FIELD", frameToken: item.frameToken, elId: item.elId }
+      });
+    },
+    onInsertSuggestion: async (item) => {
+      const res = await safeSendMessage({
         type: "APPLY_QA_IN_FRAME",
+        frameToken: item.frameToken,
         payload: { type: "APPLY_QA_IN_FRAME", frameToken: item.frameToken, elId: item.elId, answer: item.suggestedValue }
       });
       const rep = frameReports.get(item.frameToken);
-      if (rep) {
+      if (rep && res?.ok !== false) {
         rep.filled += 1;
         rep.suggestions = (rep.suggestions || []).filter((s) => s.elId !== item.elId);
       }
       hud.render(frameReports);
     },
-    onFillOnly: (item, val) => {
-      safeSendMessage({
+    onFillOnly: async (item, val) => {
+      const res = await safeSendMessage({
         type: "APPLY_QA_IN_FRAME",
+        frameToken: item.frameToken,
         payload: { type: "APPLY_QA_IN_FRAME", frameToken: item.frameToken, elId: item.elId, answer: val }
       });
       const rep = frameReports.get(item.frameToken);
-      if (rep) {
+      if (rep && res?.ok !== false) {
         rep.filled += 1;
         rep.unknowns = rep.unknowns.filter((q) => q.elId !== item.elId);
       }
       hud.render(frameReports);
     },
-    onFillAndCache: (item, val) => {
-      safeSendMessage({
+    onFillAndCache: async (item, val) => {
+      const res = await safeSendMessage({
         type: "APPLY_QA_IN_FRAME",
+        frameToken: item.frameToken,
         payload: { type: "APPLY_QA_IN_FRAME", frameToken: item.frameToken, elId: item.elId, answer: val }
       });
       const normQ = normalizeText(item.label);
@@ -447,7 +492,7 @@
         });
       }
       const rep = frameReports.get(item.frameToken);
-      if (rep) {
+      if (rep && res?.ok !== false) {
         rep.filled += 1;
         rep.unknowns = rep.unknowns.filter((q) => q.elId !== item.elId);
       }
@@ -501,6 +546,7 @@
       let attachedDocs = 0;
       const suggestions = [];
       const unknowns = [];
+      const fieldNotes = [];
       const cacheableItems = [];
 
       for (const field of fields) {
@@ -523,6 +569,7 @@
           const docKey = matchFileField(field, resumeChoice, ctx);
           if (!docKey) {
             skippedSafety += 1;
+            fieldNotes.push({ kind: "skipped", label, reason: "unrelated file input" });
             continue;
           }
           const res = await attachFile(field, docKey, runToken);
@@ -535,11 +582,20 @@
           if (res.missingDoc) {
             if (field.required) {
               markField(field, "iaf-missing");
-              unknowns.push({ elId: field.elId, label, tag: field.tag, required: true, canCache: false });
+              unknowns.push({
+                elId: field.elId,
+                label,
+                tag: "file",
+                required: true,
+                canCache: false,
+                reason: `Upload '${docKey}' PDF in the popup`
+              });
+              fieldNotes.push({ kind: "manual", label, reason: `document '${docKey}' not uploaded` });
             }
           } else {
             markField(field, "iaf-failed");
             failed += 1;
+            fieldNotes.push({ kind: "failed", label, reason: res.error });
           }
           continue;
         }
@@ -548,6 +604,7 @@
 
         if (decision.action === "skip") {
           skippedSafety += 1;
+          fieldNotes.push({ kind: "skipped", label, reason: skipReasonText(decision.source) });
           continue;
         }
 
@@ -572,21 +629,31 @@
           }
           markField(field, "iaf-failed");
           failed += 1;
+          fieldNotes.push({ kind: "failed", label, reason: "control rejected or had no matching option" });
           continue;
         }
 
-        const isOpenQuestion = field.tag === "textarea" || QUESTION_HINT_RE.test(label);
+        const isOpenQuestion = field.tag === "textarea" || field.kind === "richtext" || QUESTION_HINT_RE.test(label);
         if (field.required || isOpenQuestion) {
           markField(field, "iaf-missing");
           const normQ = normalizeText(label);
-          const canCache = field.kind !== "checkbox" && !isProtectedQaKey(normQ) && !isSensitiveFieldText(label);
+          const canCache =
+            field.kind !== "checkbox" &&
+            field.kind !== "richtext" &&
+            !isProtectedQaKey(normQ) &&
+            !isSensitiveFieldText(label);
+          const reason = isProtectedQaKey(normQ)
+            ? "Manual only (sensitive/legal/jurisdiction or profile field)"
+            : "";
           unknowns.push({
             elId: field.elId,
             label,
             tag: field.tag,
             required: field.required,
-            canCache
+            canCache,
+            reason
           });
+          fieldNotes.push({ kind: "manual", label, reason: reason || "no matching profile entry" });
           if (canCache) {
             registerUnansweredElement(field, label);
             cacheableItems.push({ elId: field.elId, question: normQ });
@@ -613,7 +680,8 @@
         failed,
         attachedDocs,
         suggestions,
-        unknowns
+        unknowns,
+        fieldNotes
       };
 
       if (IS_TOP) {
@@ -636,10 +704,6 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (msg.type === "DETECT_ATS_IFRAMES" && IS_TOP) {
-      sendResponse({ ok: true, origins: collectEmbeddedAtsOrigins(document, location.href) });
-      return;
-    }
     if (msg.type === "SHOW_HUD") {
       if (IS_TOP) {
         openTopHud();
@@ -670,7 +734,8 @@
           failed: msg.failed || 0,
           attachedDocs: msg.attachedDocs || 0,
           suggestions: msg.suggestions || [],
-          unknowns: msg.unknowns || []
+          unknowns: msg.unknowns || [],
+          fieldNotes: msg.fieldNotes || []
         });
         hud.render(frameReports);
       }
@@ -686,6 +751,19 @@
       }
       hud.render(frameReports, `Cached: "${msg.rawLabel}"`);
       sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === "FOCUS_FIELD" && msg.frameToken === FRAME_TOKEN) {
+      const field = fieldRegistry.get(msg.elId);
+      if (field && field.el?.isConnected) {
+        try {
+          field.el.scrollIntoView({ behavior: "smooth", block: "center" });
+          field.el.focus({ preventScroll: true });
+        } catch (_e) {}
+        sendResponse({ ok: true });
+      } else {
+        sendResponse({ ok: false });
+      }
       return;
     }
     if (msg.type === "APPLY_QA_IN_FRAME" && msg.frameToken === FRAME_TOKEN) {

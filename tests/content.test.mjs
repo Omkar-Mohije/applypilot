@@ -62,6 +62,7 @@ function boot(html, opts = {}) {
 
   w.eval(readExt("lib/profile.js"));
   w.eval(readExt("lib/permissions.js"));
+  w.eval(readExt("lib/ats_adapters.js"));
   w.eval(readExt("lib/matcher.js"));
   w.eval(readExt("lib/dom_context.js"));
   w.eval(readExt("lib/hud.js"));
@@ -168,7 +169,7 @@ test("IAFDom outlinePath and repeatable education block indexing work cleanly", 
 });
 
 test("PDF attachment validates signature and size and rejects invalid payloads", async () => {
-  const validPdfB64 = Buffer.from("%PDF-1.4\n%valid\n").toString("base64");
+  const validPdfB64 = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n").toString("base64");
   const { w: wOk, run: runOk } = boot(
     `<body><form><label for="cv">Resume / CV</label><input id="cv" type="file" required></form></body>`,
     { docResponse: { ok: true, filename: "resume.pdf", base64: validPdfB64 } }
@@ -191,7 +192,7 @@ test("PDF attachment validates signature and size and rejects invalid payloads",
   assert.equal(wOk.document.getElementById("cv").files[0].name, "resume.pdf");
   assert.ok(wOk.document.getElementById("cv").classList.contains("iaf-filled"));
 
-  const badPdfB64 = Buffer.from("NOT_A_PDF").toString("base64");
+  const badPdfB64 = Buffer.from("NOT_A_PDF_BLOB_DATA").toString("base64");
   const { w: wBad, run: runBad } = boot(
     `<body><form><label for="cv">Resume / CV</label><input id="cv" type="file" required></form></body>`,
     { docResponse: { ok: true, filename: "evil.pdf", base64: badPdfB64 } }
@@ -199,4 +200,80 @@ test("PDF attachment validates signature and size and rejects invalid payloads",
   await runBad();
   assert.equal(wBad.document.getElementById("cv").files.length, 0);
   assert.ok(wBad.document.getElementById("cv").classList.contains("iaf-failed"));
+
+  const truncPdfB64 = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n").toString("base64");
+  const { w: wTrunc, run: runTrunc } = boot(
+    `<body><form><label for="cv">Resume / CV</label><input id="cv" type="file" required></form></body>`,
+    { docResponse: { ok: true, filename: "trunc.pdf", base64: truncPdfB64 } }
+  );
+  await runTrunc();
+  assert.equal(wTrunc.document.getElementById("cv").files.length, 0);
+  assert.ok(wTrunc.document.getElementById("cv").classList.contains("iaf-failed"));
+});
+
+test("ATS adapter handling: Greenhouse React-Select/reCAPTCHA, Ashby dropzone/rich-text, Workday split dates, and split phone", async () => {
+  const { w, run, messages } = boot(`<body><form>
+    <div class="grecaptcha-badge">
+      <textarea id="g-recaptcha-response-1" name="g-recaptcha-response" style="display:block"></textarea>
+    </div>
+    <div class="ashby-application-form-autofill-input-root">
+      <label for="ashby-auto">Autofill from resume</label>
+      <input id="ashby-auto" type="file" />
+    </div>
+    <div class="ashby-application-form-field-entry">
+      <label class="_label_123">First name</label>
+      <input id="ashby-fn" />
+    </div>
+    <div class="select-shell">
+      <label for="gh-country">Country</label>
+      <input id="gh-country" role="combobox" aria-autocomplete="list" />
+      <input id="gh-dummy" tabindex="-1" />
+    </div>
+    <div data-automation-id="formField-gradMonth">
+      <label for="wd-gm">Graduation Month</label>
+      <input id="wd-gm" />
+    </div>
+    <div data-automation-id="formField-gradYear">
+      <label for="wd-gy">Graduation Year</label>
+      <input id="wd-gy" />
+    </div>
+    <div class="phone-wrap">
+      <input id="ph-cc" autocomplete="tel-country-code" aria-label="Country calling code" />
+      <input id="ph-num" autocomplete="tel-national" aria-label="Phone number" />
+    </div>
+    <div class="ashby-application-form-field-entry">
+      <label>Why do you want this internship?</label>
+      <div id="rt-essay" contenteditable="true" role="textbox"></div>
+    </div>
+    <div class="field"><label for="already">Last name</label><input id="already" value="KeepMe" /></div>
+    <div class="field"><label for="fail-pin">UPI PIN</label><input id="fail-pin" /></div>
+    <div class="field"><label for="hear">How did you hear about us?</label><input id="hear" /></div>
+  </form></body>`);
+
+  await run();
+
+  // CAPTCHA textarea & dummy React-Select input must stay untouched and NOT registered as unanswered
+  assert.equal(w.document.getElementById("g-recaptcha-response-1").value, "");
+  assert.equal(w.document.getElementById("gh-dummy").value, "");
+  const regMsg = messages.find((m) => m.type === "REGISTER_UNANSWERED");
+  assert.ok(regMsg);
+  assert.equal(regMsg.items.some((i) => /recaptcha/i.test(i.question)), false);
+  assert.equal(regMsg.items.some((i) => /how did you hear/i.test(i.question)), true);
+
+  // Ashby autofill dropzone skipped; actual field entry & rich-text suggestion handled
+  assert.equal(w.document.getElementById("ashby-auto").classList.contains("iaf-filled"), false);
+  assert.equal(w.document.getElementById("ashby-fn").value, "Jane");
+  assert.ok(w.document.getElementById("rt-essay").classList.contains("iaf-suggested"));
+  assert.equal(w.document.getElementById("rt-essay").textContent, "");
+
+  // Split Graduation Month/Year & Split phone dial code vs national number
+  assert.equal(w.document.getElementById("wd-gm").value, "05");
+  assert.equal(w.document.getElementById("wd-gy").value, "2027");
+  assert.equal(w.document.getElementById("ph-cc").value, "+1");
+  assert.equal(w.document.getElementById("ph-num").value, "555-010-2030");
+
+  // Already populated field is preserved; HUD renders detailed breakdown
+  assert.equal(w.document.getElementById("already").value, "KeepMe");
+  const hud = w.document.getElementById("iaf-hud-host");
+  assert.ok(hud);
 });

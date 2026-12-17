@@ -20,7 +20,7 @@
 
   // Sensitive credential, OTP, financial, and government ID patterns.
   // Standalone "pin" is handled contextually in isSensitiveFieldText so Indian "PIN Code" / "Postal PIN" / "Pincode" work.
-  const SENSITIVE_FIELD_RE = /\b(password|passwd|passcode|otp|one[- ]?time(?:\s+(?:password|passcode|code|pin))?|verification\s+code|2fa|mfa|security\s+code|captcha|cvv|cvc|csc|card\s+number|credit\s+card|debit\s+card|expir(?:y|ation)\s+date|iban|swift|routing\s+number|account\s+number|ifsc|upi(?:\s*pin)?|atm\s*pin|mpin|tpin|ssn|social\s+security|sin\b|tin\b|tax\s+id|pan\s+number|pan\s+card|aadhaa?r|passport|national\s+id|government\s+id|driver'?s?\s+licen[cs]e|voter\s+id|visa\s+number|national\s+insurance|mynumber|rrn)\b/i;
+  const SENSITIVE_FIELD_RE = /\b(password|passwd|passcode|otp|one[- ]?time(?:\s+(?:password|passcode|code|pin))?|verification\s+code|2fa|mfa|security\s+code|captcha|recaptcha|g[- ]?recaptcha(?:\s+response)?|h[- ]?captcha|turnstile|cf[- ]?turnstile|cvv|cvc|csc|card\s+number|credit\s+card|debit\s+card|expir(?:y|ation)\s+date|iban|swift|routing\s+number|account\s+number|ifsc|upi(?:\s*pin)?|atm\s*pin|mpin|tpin|ssn|social\s+security|sin\b|tin\b|tax\s+id|pan\s+number|pan\s+card|aadhaa?r|passport|national\s+id|government\s+id|driver'?s?\s+licen[cs]e|voter\s+id|visa\s+number|national\s+insurance|mynumber|rrn)\b/i;
 
   const CONSENT_FIELD_RE = /\b(i\s+agree|i\s+accept|i\s+consent|i\s+confirm|i\s+certify|i\s+declare|hereby|attest|terms\s+(?:and|&)\s+conditions|privacy\s+policy|gdpr|data\s+processing|declaration|acknowledge|signature|sign\s+here|truthful|accurate|code\s+of\s+conduct|background\s+check|drug\s+test|non[- ]?disclosure|nda|non[- ]?compete|arbitration|opt[- ]?in|marketing)\b/i;
 
@@ -141,16 +141,39 @@
     return null;
   }
 
+  function toUint8Array(bytes) {
+    if (!bytes) return null;
+    if (bytes instanceof Uint8Array) return bytes;
+    if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
+    if (ArrayBuffer.isView(bytes)) {
+      return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+    return null;
+  }
+
   function isValidPdfBytes(bytes) {
-    if (!bytes || bytes.byteLength < 5 || bytes.byteLength > MAX_PDF_BYTES) return false;
-    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    return (
-      view[0] === 0x25 &&
-      view[1] === 0x50 &&
-      view[2] === 0x44 &&
-      view[3] === 0x46 &&
-      view[4] === 0x2d
-    );
+    const view = toUint8Array(bytes);
+    if (!view || view.byteLength < 12 || view.byteLength > MAX_PDF_BYTES) return false;
+    if (
+      view[0] !== 0x25 ||
+      view[1] !== 0x50 ||
+      view[2] !== 0x44 ||
+      view[3] !== 0x46 ||
+      view[4] !== 0x2d
+    ) {
+      return false;
+    }
+    // Check PDF structural completeness: if the document defines PDF objects/xref, it must end with %%EOF
+    const headLen = Math.min(view.byteLength, 2048);
+    let headAscii = "";
+    for (let i = 0; i < headLen; i += 1) headAscii += String.fromCharCode(view[i]);
+    if (/\b\d+\s+\d+\s+obj\b/.test(headAscii) || /\bxref\b/.test(headAscii)) {
+      const tailStart = Math.max(0, view.byteLength - 1024);
+      let tailAscii = "";
+      for (let i = tailStart; i < view.byteLength; i += 1) tailAscii += String.fromCharCode(view[i]);
+      if (!tailAscii.includes("%%EOF")) return false;
+    }
+    return true;
   }
 
   const KNOWN_TOP_KEYS = new Set([

@@ -413,4 +413,43 @@ test("date formatting handles common formats and rejects invalid dates on native
   assert.equal(Matcher.formatDateForInput("15/04/2001", "date"), "2001-04-15");
   assert.equal(Matcher.formatDateForInput("May 2027", "month"), "2027-05");
   assert.equal(Matcher.formatDateForInput("TBD", "date"), "");
+  assert.deepEqual(Matcher.extractDateParts("05/2027"), { month: "05", monthName: "May", year: "2027" });
+  assert.deepEqual(Matcher.extractDateParts("15/04/2001"), { month: "04", monthName: "April", year: "2001" });
+});
+
+test("boolean prompt guard, education-scoped grade, phone dial split, and truncated PDF checks", () => {
+  // Binary Yes/No radio asking about university enrollment must NOT fill university name
+  const enrolledRadio = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Are you currently enrolled in a university?",
+    options: ["Yes", "No"]
+  }, profile);
+  assert.equal(enrolledRadio.action, "none");
+
+  // Concise field label with trailing question mark still matches personal email
+  const emailPrompt = Matcher.matchField({ kind: "text", tag: "input", type: "email", label: "Email?" }, profile);
+  assert.equal(emailPrompt.action, "fill");
+
+  // Bare 'grade' in non-education section must not fill CGPA
+  const payGrade = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "Pay Grade" }, profile);
+  assert.equal(payGrade.action, "none");
+  const eduGrade = Matcher.matchField({
+    kind: "text", tag: "input", type: "text", label: "Grade", sectionHeading: "Education 1"
+  }, profile);
+  assert.equal(eduGrade.action, "fill");
+
+  // Phone dial code helpers & match
+  assert.equal(Matcher.extractDialCode("+91 98765 43210"), "+91");
+  assert.equal(Matcher.stripDialCode("+91 98765 43210"), "98765 43210");
+  const dialRes = Matcher.matchField({
+    kind: "text", tag: "input", type: "text", autocomplete: "tel-country-code", label: "Country Code"
+  }, profile);
+  assert.equal(dialRes.action, "fill");
+  assert.equal(dialRes.value, "+1");
+
+  // CAPTCHA fields rejected & truncated PDF rejected
+  const captchaRes = Matcher.matchField({ kind: "textarea", tag: "textarea", name: "g-recaptcha-response", label: "" }, profile);
+  assert.equal(captchaRes.action, "skip");
+  assert.equal(Profile.isValidPdfBytes(Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")), false);
+  assert.equal(Profile.isValidPdfBytes(Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")), true);
 });

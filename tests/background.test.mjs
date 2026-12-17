@@ -15,6 +15,8 @@ function createBgHarness() {
   };
   let onMessageFn = null;
   const sentToTab = [];
+  const execCalls = [];
+  let clearDocsCalled = false;
 
   const context = {
     console,
@@ -37,7 +39,8 @@ function createBgHarness() {
     },
     IAFDb: {
       migrateLegacyDocs: async () => ({ status: "completed" }),
-      getDoc: async () => null
+      getDoc: async () => null,
+      clearAllDocs: async () => { clearDocsCalled = true; }
     },
     chrome: {
       runtime: {
@@ -57,7 +60,14 @@ function createBgHarness() {
       },
       scripting: {
         insertCSS: async () => {},
-        executeScript: async () => {}
+        executeScript: async (args) => {
+          execCalls.push(args);
+          if (typeof args?.func === "function") return [{ frameId: 0, result: ["https://boards.greenhouse.io/*"] }];
+          return [];
+        }
+      },
+      permissions: {
+        contains: async ({ origins }) => Array.isArray(origins) && origins.includes("https://company.example/*")
       },
       storage: {
         local: {
@@ -67,7 +77,8 @@ function createBgHarness() {
             for (const k of keys) if (k in storage) out[k] = storage[k];
             return out;
           },
-          set: async (obj) => Object.assign(storage, obj)
+          set: async (obj) => Object.assign(storage, obj),
+          clear: async () => { for (const k of Object.keys(storage)) delete storage[k]; }
         }
       }
     }
@@ -83,7 +94,7 @@ function createBgHarness() {
       if (ret === false) resolve({ rejectedByListener: true });
     });
 
-  return { call, storage, sentToTab };
+  return { call, storage, sentToTab, execCalls, setFetch: (fn) => { context.fetch = fn; }, isClearDocsCalled: () => clearDocsCalled };
 }
 
 test("background rejects unauthorized frames, expired/invalid runTokens, unrelated fields, and replays", async () => {
@@ -186,4 +197,51 @@ test("background rejects unauthorized frames, expired/invalid runTokens, unrelat
     url: "chrome-extension://ext-test-id/popup.html"
   });
   assert.equal(popupImport.ok, true);
+});
+
+test("background DETECT_TAB_ATS uses frame 0 only, guards oversized PDF/non-object bridge responses, and clears data", async () => {
+  const harness = createBgHarness();
+  const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
+
+  // DETECT_TAB_ATS inspects top frame only (never allFrames) without injecting content.js
+  const det = await harness.call({ type: "DETECT_TAB_ATS", tabId: 42 }, popupSender);
+  assert.equal(det.ok, true);
+  assert.deepEqual(det.origins, ["https://boards.greenhouse.io/*"]);
+  assert.equal(harness.execCalls.length > 0, true);
+  assert.equal(
+    harness.execCalls.every((c) => c.target?.frameIds?.length === 1 && c.target.frameIds[0] === 0 && !c.files?.includes("content.js")),
+    true
+  );
+
+  // Oversized Content-Length bridge document fetch is rejected before arrayBuffer buffering
+  harness.storage.bridgeUrl = "http://127.0.0.1:8765";
+  harness.storage.bridgeToken = "tok";
+  let arrayBufferCalled = false;
+  harness.setFetch(async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ "content-length": String(9 * 1024 * 1024) }),
+    arrayBuffer: async () => { arrayBufferCalled = true; return new ArrayBuffer(0); }
+  }));
+
+  const topSender = { id: "ext-test-id", tab: { id: 42, url: "https://company.example/apply" }, frameId: 0, origin: "https://company.example" };
+  const startRes = await harness.call({ type: "START_AUTOFILL", tabId: 42, injectFirst: false }, topSender);
+  const runToken = harness.sentToTab.find((m) => m.msg.type === "RUN_AUTOFILL_FRAME").msg.runToken;
+  const docRes = await harness.call({ type: "FETCH_DOC", docKey: "resume_primary", runToken }, topSender);
+  assert.equal(docRes.ok, false);
+  assert.match(docRes.error, /8 MB/);
+  assert.equal(arrayBufferCalled, false);
+
+  // SYNC_BRIDGE_PROFILE rejects array JSON from bridge
+  harness.setFetch(async () => ({ ok: true, status: 200, json: async () => ["not", "an", "object"] }));
+  const syncRes = await harness.call({ type: "SYNC_BRIDGE_PROFILE" }, popupSender);
+  assert.equal(syncRes.ok, false);
+
+  // Web page cannot invoke CLEAR_ALL_DATA; extension page can
+  const webClear = await harness.call({ type: "CLEAR_ALL_DATA" }, topSender);
+  assert.equal(webClear.ok, false);
+  assert.equal(harness.isClearDocsCalled(), false);
+  const popupClear = await harness.call({ type: "CLEAR_ALL_DATA" }, popupSender);
+  assert.equal(popupClear.ok, true);
+  assert.equal(harness.isClearDocsCalled(), true);
 });

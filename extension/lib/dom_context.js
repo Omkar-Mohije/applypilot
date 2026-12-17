@@ -5,6 +5,7 @@
   const ProfileLib = typeof require === "function" ? require("./profile.js") : root.IAFProfile;
   const MatcherLib = typeof require === "function" ? require("./matcher.js") : root.IAFMatcher;
   const PermsLib = typeof require === "function" ? require("./permissions.js") : root.IAFPermissions;
+  const AdaptersLib = typeof require === "function" ? require("./ats_adapters.js") : root.IAFAdapters;
   const { normalizeText } = ProfileLib;
   const { isExcludedControl } = MatcherLib;
 
@@ -80,6 +81,7 @@
 
   function isHoneypot(el, ignoreVisualHiding = false, win = root.window || root) {
     if (!el) return true;
+    if (AdaptersLib && AdaptersLib.isCaptchaControl(el)) return true;
     if (!ignoreVisualHiding && el.closest('[aria-hidden="true"]')) return true;
     let cur = el;
     for (let depth = 0; cur && depth < 4; depth += 1, cur = cur.parentElement) {
@@ -99,7 +101,7 @@
     if (type === "file") {
       if (isHoneypot(el, true, win)) return false;
       if (isElementDisplayed(el, win)) return true;
-      const container = el.closest("label, .field, .form-group, .form-field, .upload, .dropzone, div");
+      const container = el.closest("label, .field, .form-group, .form-field, .upload, .dropzone, .ashby-application-form-input-file, .field-wrapper, div");
       return container ? isElementDisplayed(container, win) : false;
     }
     return isElementDisplayed(el, win) && !isHoneypot(el, false, win);
@@ -112,17 +114,23 @@
   function getLabelText(el, win = root.window || root, doc = root.document) {
     const rootNode = el.getRootNode();
     const cssEscape = (win.CSS && win.CSS.escape) || ((s) => String(s).replace(/([^\w-])/g, "\\$1"));
+
     if (el.id && rootNode.querySelector) {
       const lbl = rootNode.querySelector(`label[for="${cssEscape(el.id)}"]`) || doc.querySelector(`label[for="${cssEscape(el.id)}"]`);
-      if (lbl) return cleanText(lbl.innerText || lbl.textContent);
+      if (lbl) {
+        const txt = cleanText(lbl.innerText || lbl.textContent);
+        if (txt && txt.toLowerCase() !== "attach") return txt;
+      }
     }
+
     const parentLabel = el.closest("label");
     if (parentLabel) {
       const clone = parentLabel.cloneNode(true);
       clone.querySelectorAll("input,select,textarea").forEach((n) => n.remove());
       const txt = cleanText(clone.innerText || clone.textContent);
-      if (txt) return txt;
+      if (txt && txt.toLowerCase() !== "attach") return txt;
     }
+
     const labelledBy = el.getAttribute("aria-labelledby");
     if (labelledBy) {
       const parts = labelledBy
@@ -134,10 +142,20 @@
         .filter(Boolean);
       if (parts.length) return parts.join(" ");
     }
-    const container = el.closest('.field, .form-group, .form-field, .input-group, .question, fieldset, tr, div[class*="field"], div[class*="question"]');
+
+    if (AdaptersLib) {
+      const atsLbl = AdaptersLib.extractAtsLabel(el, cleanText);
+      if (atsLbl) return atsLbl;
+    }
+
+    const container = AdaptersLib
+      ? AdaptersLib.findAtsFieldContainer(el)
+      : el.closest('.field, .form-group, .form-field, .input-group, .question, fieldset, tr, div[class*="field"], div[class*="question"]');
     if (container) {
-      const controls = container.querySelectorAll("input:not([type='hidden']), select, textarea");
-      if (controls.length === 1) {
+      const realControls = Array.from(container.querySelectorAll("input:not([type='hidden']), select, textarea")).filter(
+        (c) => !(AdaptersLib && AdaptersLib.shouldIgnoreAtsArtifact(c))
+      );
+      if (realControls.length <= 1) {
         const lbl = container.querySelector("label, legend, .label, .question-title, th, h3, h4");
         if (lbl && !lbl.contains(el)) return cleanText(lbl.innerText || lbl.textContent);
         if (lbl && lbl.contains(el)) {
@@ -148,6 +166,7 @@
         }
       }
     }
+
     return cleanText(el.getAttribute("aria-label") || "");
   }
 
@@ -172,9 +191,9 @@
         if (txt) return txt;
       }
     }
-    const container = el.closest(".radio-group, .form-group, .field, .question");
+    const container = el.closest('.radio-group, .form-group, .field, .question, .ashby-application-form-field-entry, [class*="_fieldEntry_"], [data-automation-id^="formField-"]');
     if (container) {
-      const legend = container.querySelector(".question-title, .group-label, label:first-child");
+      const legend = container.querySelector(".question-title, .group-label, [data-automation-id*='formLabel'], label:first-child");
       if (legend && !legend.querySelector("input")) {
         const txt = cleanText(legend.innerText || legend.textContent);
         if (txt) return txt;
@@ -254,6 +273,7 @@
         cur.getAttribute?.("name"),
         cur.getAttribute?.("data-automation-id"),
         cur.getAttribute?.("data-testid"),
+        cur.getAttribute?.("data-test"),
         cur.getAttribute?.("aria-label")
       );
     }
@@ -273,7 +293,7 @@
         (c) => c.tagName === cur.tagName && c.className === cur.className
       );
       if (sibs.length < 2) continue;
-      if (!sibs.every((s) => s.querySelectorAll("input, select, textarea").length >= 3)) continue;
+      if (!sibs.every((s) => s.querySelectorAll("input, select, textarea, [role='combobox'], button[aria-haspopup='listbox']").length >= 3)) continue;
 
       const txt = normalizeText(`${outlinePath(cur, scanStamp, win, doc)} ${(cur.innerText || cur.textContent || "").slice(0, 300)}`);
       const matchesKind = isEdu
@@ -335,12 +355,15 @@
     const fieldRegistry = opts.fieldRegistry || null;
     const onShadowRoot = opts.onShadowRoot || null;
     const cssEscape = (win.CSS && win.CSS.escape) || ((s) => String(s).replace(/([^\w-])/g, "\\$1"));
+    const platform = AdaptersLib ? AdaptersLib.detectPlatform(win.location?.href || "") : "generic";
 
     const results = [];
+    const seenControlEls = new Set();
     const radioHandled = new Set();
 
     querySelectorAllDeep(doc, "input, textarea, select", onShadowRoot).forEach((el) => {
       if (el.closest?.("#iaf-hud-host")) return;
+      if (AdaptersLib && AdaptersLib.shouldIgnoreAtsArtifact(el)) return;
       const tag = el.tagName.toLowerCase();
       const type = (el.getAttribute("type") || (tag === "input" ? "text" : tag)).toLowerCase();
       if (!isVisible(el, type, win) || el.disabled || el.readOnly) return;
@@ -363,6 +386,7 @@
         const sectionHeading = outlinePath(el, scanStamp, win, doc);
         const item = {
           elId,
+          platform,
           kind: "radio_group",
           el,
           tag: "input",
@@ -379,12 +403,14 @@
           helper: getHelperText(el, doc),
           sectionHeading,
           ancestorHints: ancestorHints(el),
+          atsHints: AdaptersLib ? AdaptersLib.extractAtsHints(el) : "",
           blockIndex: getRepeatableBlockIndex(el, sectionHeading, scanStamp, win, doc),
           inSearchContainer: Boolean(el.closest('[role="search"], search')),
           required: radios.some((r) => r.required || r.getAttribute("aria-required") === "true"),
           options: radios.map((r) => ({ el: r, value: r.value, label: getLabelText(r, win, doc) || r.value }))
         };
         if (isExcludedControl(item)) return;
+        seenControlEls.add(el);
         if (fieldRegistry) fieldRegistry.set(elId, item);
         results.push(item);
         return;
@@ -396,6 +422,7 @@
       const sectionHeading = outlinePath(el, scanStamp, win, doc);
       const item = {
         elId,
+        platform,
         kind: isInputCombobox
           ? "aria_combobox"
           : tag === "select"
@@ -423,18 +450,23 @@
         helper: getHelperText(el, doc),
         sectionHeading,
         ancestorHints: ancestorHints(el),
+        atsHints: AdaptersLib ? AdaptersLib.extractAtsHints(el) : "",
+        hasDialCodeSibling: type === "tel" && AdaptersLib ? AdaptersLib.hasDialCodeSibling(el) : false,
         blockIndex: getRepeatableBlockIndex(el, sectionHeading, scanStamp, win, doc),
         inSearchContainer: Boolean(el.closest('[role="search"], search')),
         required: Boolean(el.required || el.getAttribute("aria-required") === "true" || /\*/.test(label)),
         options: tag === "select" ? Array.from(el.options).map((o) => ({ value: o.value, label: cleanText(o.textContent) })) : []
       };
       if (isExcludedControl(item)) return;
+      seenControlEls.add(el);
       if (fieldRegistry) fieldRegistry.set(elId, item);
       results.push(item);
     });
 
-    querySelectorAllDeep(doc, '[role="combobox"]', onShadowRoot).forEach((el) => {
-      if (el.closest?.("#iaf-hud-host")) return;
+    // Scan ARIA comboboxes and listbox buttons (Workday, Ashby, React-Select, HeadlessUI)
+    querySelectorAllDeep(doc, '[role="combobox"], button[aria-haspopup="listbox"], [data-automation-id="select-button"]', onShadowRoot).forEach((el) => {
+      if (seenControlEls.has(el) || el.closest?.("#iaf-hud-host")) return;
+      if (AdaptersLib && AdaptersLib.shouldIgnoreAtsArtifact(el)) return;
       const tag = el.tagName.toLowerCase();
       if (["input", "select", "textarea"].includes(tag)) return;
       if (!isVisible(el, "", win) || el.getAttribute("aria-disabled") === "true") return;
@@ -443,11 +475,12 @@
       const sectionHeading = outlinePath(el, scanStamp, win, doc);
       const item = {
         elId,
+        platform,
         kind: "aria_combobox",
         el,
         tag,
         type: "combobox",
-        role: "combobox",
+        role: el.getAttribute("role") || "combobox",
         autocomplete: "",
         inputMode: "",
         maxLength: 0,
@@ -459,16 +492,19 @@
         helper: getHelperText(el, doc),
         sectionHeading,
         ancestorHints: ancestorHints(el),
+        atsHints: AdaptersLib ? AdaptersLib.extractAtsHints(el) : "",
         blockIndex: getRepeatableBlockIndex(el, sectionHeading, scanStamp, win, doc),
         inSearchContainer: Boolean(el.closest('[role="search"], search')),
         required: el.getAttribute("aria-required") === "true" || /\*/.test(label),
         options: []
       };
       if (isExcludedControl(item)) return;
+      seenControlEls.add(el);
       if (fieldRegistry) fieldRegistry.set(elId, item);
       results.push(item);
     });
 
+    // Scan ARIA radiogroups
     querySelectorAllDeep(doc, '[role="radiogroup"]', onShadowRoot).forEach((group) => {
       if (group.closest?.("#iaf-hud-host") || !isVisible(group, "", win) || group.querySelector('input[type="radio"]')) return;
       const radios = Array.from(group.querySelectorAll('[role="radio"]')).filter((r) => isVisible(r, "", win));
@@ -477,6 +513,7 @@
       const sectionHeading = outlinePath(group, scanStamp, win, doc);
       const item = {
         elId,
+        platform,
         kind: "aria_radiogroup",
         el: group,
         tag: "div",
@@ -493,6 +530,7 @@
         helper: getHelperText(group, doc),
         sectionHeading,
         ancestorHints: ancestorHints(group),
+        atsHints: AdaptersLib ? AdaptersLib.extractAtsHints(group) : "",
         blockIndex: getRepeatableBlockIndex(group, sectionHeading, scanStamp, win, doc),
         inSearchContainer: Boolean(group.closest('[role="search"], search')),
         required: group.getAttribute("aria-required") === "true",
@@ -503,6 +541,48 @@
         }))
       };
       if (isExcludedControl(item)) return;
+      seenControlEls.add(group);
+      if (fieldRegistry) fieldRegistry.set(elId, item);
+      results.push(item);
+    });
+
+    // Scan rich-text contenteditable editors (surfaced for manual/suggestion completion like textareas)
+    querySelectorAllDeep(doc, '[contenteditable="true"], [role="textbox"]', onShadowRoot).forEach((el) => {
+      if (seenControlEls.has(el) || el.closest?.("#iaf-hud-host")) return;
+      const tag = el.tagName.toLowerCase();
+      if (["input", "textarea", "select"].includes(tag)) return;
+      if (el.getAttribute("role") === "combobox") return;
+      if (!isVisible(el, "", win) || el.getAttribute("aria-disabled") === "true") return;
+      const elId = getStableId(el);
+      const label = getLabelText(el, win, doc);
+      const sectionHeading = outlinePath(el, scanStamp, win, doc);
+      const item = {
+        elId,
+        platform,
+        kind: "richtext",
+        el,
+        tag: "textarea",
+        type: "richtext",
+        role: el.getAttribute("role") || "textbox",
+        autocomplete: "",
+        inputMode: "",
+        maxLength: 0,
+        name: el.getAttribute("name") || "",
+        id: el.id || "",
+        placeholder: el.getAttribute("data-placeholder") || el.getAttribute("aria-placeholder") || "",
+        ariaLabel: el.getAttribute("aria-label") || "",
+        label,
+        helper: getHelperText(el, doc),
+        sectionHeading,
+        ancestorHints: ancestorHints(el),
+        atsHints: AdaptersLib ? AdaptersLib.extractAtsHints(el) : "",
+        blockIndex: getRepeatableBlockIndex(el, sectionHeading, scanStamp, win, doc),
+        inSearchContainer: Boolean(el.closest('[role="search"], search')),
+        required: el.getAttribute("aria-required") === "true" || /\*/.test(label),
+        options: []
+      };
+      if (isExcludedControl(item)) return;
+      seenControlEls.add(el);
       if (fieldRegistry) fieldRegistry.set(elId, item);
       results.push(item);
     });

@@ -11,7 +11,7 @@
       right: 18px;
       bottom: 18px;
       z-index: 2147483647;
-      width: 340px;
+      width: 345px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-size: 12.5px;
       color: #0f172a;
@@ -45,7 +45,7 @@
       cursor: pointer;
       line-height: 1;
     }
-    .hud-body { padding: 10px 11px; max-height: 360px; overflow-y: auto; }
+    .hud-body { padding: 10px 11px; max-height: 380px; overflow-y: auto; }
     .hud-actions { display: flex; gap: 6px; margin-bottom: 8px; }
     .btn { border: none; border-radius: 6px; padding: 6px 10px; font-weight: 600; font-size: 12px; cursor: pointer; }
     .btn-fill { background: #16a34a; color: #fff; flex: 1; }
@@ -74,9 +74,20 @@
       margin-bottom: 7px;
     }
     .step-banner.visible { display: block; }
+    .diag-details { margin-bottom: 6px; font-size: 11px; color: #475569; }
+    .diag-details summary { cursor: pointer; font-weight: 600; color: #0e4194; }
+    .diag-list { margin-top: 5px; max-height: 120px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 5px; padding: 5px; background: #f8fafc; }
+    .diag-row { padding: 3px 2px; border-bottom: 1px solid #f1f5f9; display: flex; justify-content: space-between; gap: 6px; }
+    .diag-row:last-child { border-bottom: none; }
+    .diag-kind { font-weight: 600; flex-shrink: 0; }
+    .diag-kind.failed { color: #7e22ce; }
+    .diag-kind.skipped { color: #64748b; }
+    .diag-kind.manual { color: #b91c1c; }
     .qa-item { border-top: 1px solid #e2e8f0; padding-top: 7px; margin-top: 7px; }
-    .qa-label { font-weight: 600; font-size: 11.5px; color: #b91c1c; margin-bottom: 4px; }
+    .qa-label { font-weight: 600; font-size: 11.5px; color: #b91c1c; margin-bottom: 4px; cursor: pointer; }
+    .qa-label:hover { text-decoration: underline; }
     .qa-label.suggest { color: #b45309; }
+    .qa-reason { font-size: 10.5px; color: #64748b; margin-bottom: 4px; }
     .qa-preview {
       font-size: 11px;
       color: #334155;
@@ -144,6 +155,10 @@
             <div class="step-banner" id="iaf-step-banner">New form fields detected — click "Fill Step" to fill.</div>
             <div class="attach-note" id="iaf-attach-note"></div>
             <div class="stats" id="iaf-stats">Ready. Click "Fill Step" to autofill.</div>
+            <details class="diag-details" id="iaf-diag" style="display:none;">
+              <summary id="iaf-diag-summary">Field details</summary>
+              <div class="diag-list" id="iaf-diag-list"></div>
+            </details>
             <div id="iaf-items"></div>
           </div>
           <div class="policy">Manual Submit Policy: always review fields before submitting.</div>
@@ -205,6 +220,7 @@
       let totalScanned = 0;
       const allSuggestions = [];
       const allUnknowns = [];
+      const allNotes = [];
 
       frameReports.forEach((rep, fToken) => {
         totalFilled += rep.filled || 0;
@@ -215,6 +231,7 @@
         totalScanned += rep.scanned || 0;
         (rep.suggestions || []).forEach((s) => allSuggestions.push({ ...s, frameToken: fToken }));
         (rep.unknowns || []).forEach((u) => allUnknowns.push({ ...u, frameToken: fToken }));
+        (rep.fieldNotes || []).forEach((n) => allNotes.push({ ...n, frameToken: fToken }));
       });
 
       const statsEl = hudShadow.getElementById("iaf-stats");
@@ -243,6 +260,28 @@
         attachNote.classList.remove("visible");
       }
 
+      const diagWrap = hudShadow.getElementById("iaf-diag");
+      const diagSummary = hudShadow.getElementById("iaf-diag-summary");
+      const diagList = hudShadow.getElementById("iaf-diag-list");
+      diagList.innerHTML = "";
+      if (allNotes.length > 0) {
+        diagWrap.style.display = "block";
+        diagSummary.textContent = `Field details (${allNotes.length} skipped / manual / failed)`;
+        allNotes.slice(0, 40).forEach((entry) => {
+          const row = doc.createElement("div");
+          row.className = "diag-row";
+          const tag = doc.createElement("span");
+          tag.className = `diag-kind ${entry.kind}`;
+          tag.textContent = `[${entry.kind}]`;
+          const desc = doc.createElement("span");
+          desc.textContent = `${entry.label} — ${entry.reason}`;
+          row.append(tag, desc);
+          diagList.appendChild(row);
+        });
+      } else {
+        diagWrap.style.display = "none";
+      }
+
       const container = hudShadow.getElementById("iaf-items");
       container.innerHTML = "";
 
@@ -252,6 +291,11 @@
         const lbl = doc.createElement("div");
         lbl.className = "qa-label suggest";
         lbl.textContent = `[Suggestion] ${item.label}`;
+        lbl.title = "Click to scroll to this field";
+        lbl.addEventListener("click", (e) => {
+          if (!e.isTrusted) return;
+          handlers.onFocusField?.(item);
+        });
         const prev = doc.createElement("div");
         prev.className = "qa-preview";
         prev.textContent = item.suggestedValue;
@@ -272,6 +316,25 @@
         const lbl = doc.createElement("div");
         lbl.className = "qa-label";
         lbl.textContent = `${item.required ? "[Required] " : ""}${item.label}`;
+        lbl.title = "Click to scroll to this field";
+        lbl.addEventListener("click", (e) => {
+          if (!e.isTrusted) return;
+          handlers.onFocusField?.(item);
+        });
+        box.appendChild(lbl);
+
+        if (item.reason) {
+          const rsn = doc.createElement("div");
+          rsn.className = "qa-reason";
+          rsn.textContent = item.reason;
+          box.appendChild(rsn);
+        }
+
+        if (item.tag === "file") {
+          container.appendChild(box);
+          return;
+        }
+
         const input = doc.createElement(item.tag === "textarea" ? "textarea" : "input");
         input.className = "qa-input";
         input.placeholder = item.tag === "textarea" ? "Type answer (saved as suggestion only)..." : "Type answer...";
@@ -288,7 +351,7 @@
           handlers.onFillOnly?.(item, val);
         });
 
-        box.append(lbl, input);
+        box.appendChild(input);
 
         if (item.canCache !== false) {
           const fillSaveBtn = doc.createElement("button");
