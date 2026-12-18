@@ -78,6 +78,7 @@ See the complete starter template at [extension/bundled/profile.example.json](ex
 
 ```json
 {
+  "schema_version": 2,
   "personal": {
     "first_name": "Jane",
     "last_name": "Doe",
@@ -97,7 +98,7 @@ See the complete starter template at [extension/bundled/profile.example.json](ex
 }
 ```
 
-- **Backward compatibility:** Supports legacy `address_line_1` / `address_line_2`, `cgpa_or_score`, categorized `skills` objects (`{ languages, tools }`), `standard_answers`, and `document_labels.resume_alt` (emitting helpful normalization notes on import without discarding data).
+- **Schema versioning & migration (`schema_version: 2`):** Profiles without `schema_version` or with `schema_version < 2` automatically migrate legacy fields (`address_line_1` / `address_line_2`, `cgpa_or_score`, categorized `skills`, `standard_answers`, flat `custom_qa_cache` -> `__legacy__`, and `document_labels.resume_alt`) and stamp `"schema_version": 2` on save/export. Profiles with `schema_version > 2` emit a validation warning and preserve their version without silently downgrading.
 
 ---
 

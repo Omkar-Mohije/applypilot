@@ -324,7 +324,8 @@ document.getElementById("btn-download-template")?.addEventListener("click", asyn
 document.getElementById("btn-export-profile").addEventListener("click", async () => {
   const { profile } = await chrome.storage.local.get("profile");
   if (!profile) { setStatus(false, "No profile to export"); return; }
-  const blob = new Blob([JSON.stringify(profile, null, 2) + "\n"], { type: "application/json" });
+  const normalized = IAFProfile.validateAndNormalizeProfile(profile).profile;
+  const blob = new Blob([JSON.stringify(normalized, null, 2) + "\n"], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

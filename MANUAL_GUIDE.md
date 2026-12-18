@@ -16,7 +16,8 @@ This guide walks through installing ApplyPilot, setting up your profile and PDFs
 2. **Create your local `profile.json`:**
    - Click the ApplyPilot toolbar icon.
    - Click **Template** to download `profile.example.json` (or copy `extension/bundled/profile.example.json`).
-   - Edit your copy locally in any text editor:
+   - Edit your copy locally in any text editor (keep `"schema_version": 2` intact):
+     - Older profiles without `schema_version` (or `schema_version: 1`) migrate automatically and are stamped `"schema_version": 2` on import/export; profiles with a newer `schema_version > 2` trigger a warning and are preserved without downgrade.
      - Fill `personal` (`first_name`, `last_name`, `email`, `phone`, `postal_code`, `country`, `country_code`, links).
      - Fill `education` (list your most recent/current degree first as `education[0]`, and older degrees after it).
      - Configure `work_authorization.by_country` using ISO-2 country codes (`"IN"`, `"US"`, `"GB"`, `"DE"`, etc.):

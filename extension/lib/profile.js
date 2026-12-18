@@ -3,6 +3,7 @@
   if (typeof module === "undefined" && root.IAFProfile) return;
 
   const ALLOWED_DOC_KEYS = ["resume_primary", "resume_secondary", "cover_letter", "transcript"];
+  const CURRENT_SCHEMA_VERSION = 2;
   const DOC_DEFAULT_LABELS = {
     resume_primary: "Primary Resume / CV",
     resume_secondary: "Secondary Resume / CV",
@@ -261,6 +262,7 @@
   }
 
   const KNOWN_TOP_KEYS = new Set([
+    "schema_version",
     "personal",
     "education",
     "experience",
@@ -278,6 +280,22 @@
     const warnings = [];
     if (!isPlainObject(raw)) {
       throw new Error("Profile JSON must be an object.");
+    }
+
+    let schemaVersion = CURRENT_SCHEMA_VERSION;
+    if (raw.schema_version === undefined || raw.schema_version === null) {
+      schemaVersion = CURRENT_SCHEMA_VERSION;
+    } else if (!Number.isInteger(raw.schema_version) || raw.schema_version < 1) {
+      warnings.push(`Invalid schema_version (${String(raw.schema_version)}) treated as legacy and stamped as v${CURRENT_SCHEMA_VERSION}`);
+      schemaVersion = CURRENT_SCHEMA_VERSION;
+    } else if (raw.schema_version < CURRENT_SCHEMA_VERSION) {
+      warnings.push(`Migrated profile schema_version ${raw.schema_version} to v${CURRENT_SCHEMA_VERSION}`);
+      schemaVersion = CURRENT_SCHEMA_VERSION;
+    } else if (raw.schema_version > CURRENT_SCHEMA_VERSION) {
+      warnings.push(`Profile schema_version ${raw.schema_version} is newer than supported v${CURRENT_SCHEMA_VERSION}; preserved without downgrade.`);
+      schemaVersion = raw.schema_version;
+    } else {
+      schemaVersion = CURRENT_SCHEMA_VERSION;
     }
 
     const extraTopKeys = Object.keys(raw).filter((k) => !KNOWN_TOP_KEYS.has(k));
@@ -480,6 +498,7 @@
     }
 
     const profile = {
+      schema_version: schemaVersion,
       personal,
       education,
       experience,
@@ -497,6 +516,7 @@
 
   const api = {
     ALLOWED_DOC_KEYS,
+    CURRENT_SCHEMA_VERSION,
     DOC_DEFAULT_LABELS,
     MAX_PDF_BYTES,
     POSTAL_PIN_RE,

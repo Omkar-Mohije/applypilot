@@ -1,4 +1,5 @@
 {
+  "schema_version": 2,
   "personal": {
     "first_name": "Jane",
     "last_name": "Doe",

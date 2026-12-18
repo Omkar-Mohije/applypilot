@@ -586,3 +586,41 @@ test("custom Q&A cache scopes to host+first-path, suggests cross-scope/textarea/
   assert.equal(legacyHit.action, "suggest");
   assert.equal(legacyHit.value, "Alumni mixer");
 });
+
+test("profile schema_version handles legacy migration, current untouched, future warning without downgrade, and template round-trip", () => {
+  assert.equal(Profile.CURRENT_SCHEMA_VERSION, 2);
+  assert.equal(exampleRaw.schema_version, 2);
+
+  // 1. Legacy v1/missing version migrates old keys and stamps schema_version = 2
+  const { profile: migrated, warnings: migWarns } = Profile.validateAndNormalizeProfile({
+    schema_version: 1,
+    personal: { full_name: "Ada", email: "ada@example.edu", address_line_1: "10 Downing" },
+    education: [{ institution: "Oxford", degree: "MSc", cgpa_or_score: "9.5 / 10" }]
+  });
+  assert.equal(migrated.schema_version, 2);
+  assert.equal(migrated.personal.address_line1, "10 Downing");
+  assert.equal(migrated.education[0].gpa, "9.5");
+  assert.ok(migWarns.some((w) => /migrated profile schema_version 1 to v2/i.test(w)));
+
+  // 2. Current version passes cleanly with no schema warnings
+  const { profile: current, warnings: curWarns } = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    schema_version: 2
+  });
+  assert.equal(current.schema_version, 2);
+  assert.equal(curWarns.some((w) => /schema_version/i.test(w)), false);
+
+  // 3. Future version warns clearly and is NOT silently downgraded
+  const { profile: future, warnings: futWarns } = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    schema_version: 99
+  });
+  assert.equal(future.schema_version, 99);
+  assert.ok(futWarns.some((w) => /newer than supported/i.test(w)));
+
+  // 4. Bundled template round-trips cleanly
+  const roundTrip = Profile.validateAndNormalizeProfile(JSON.parse(JSON.stringify(exampleRaw)));
+  assert.equal(roundTrip.profile.schema_version, 2);
+  assert.equal(roundTrip.warnings.some((w) => /schema_version/i.test(w)), false);
+  assert.deepEqual(roundTrip.profile, Profile.validateAndNormalizeProfile(roundTrip.profile).profile);
+});
