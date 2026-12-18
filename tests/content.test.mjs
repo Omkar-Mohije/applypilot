@@ -277,3 +277,29 @@ test("ATS adapter handling: Greenhouse React-Select/reCAPTCHA, Ashby dropzone/ri
   const hud = w.document.getElementById("iaf-hud-host");
   assert.ok(hud);
 });
+
+test("expected salary is not auto-filled during a full Autofill Current Page run", async () => {
+  const { w, run, messages } = boot(
+    `<body><form>
+      <div class="field"><label for="sal-txt">Expected Salary</label><input id="sal-txt" type="text" /></div>
+      <div class="field"><label for="sal-num">Desired Salary</label><input id="sal-num" type="number" /></div>
+    </form></body>`,
+    {
+      profileOverrides: {
+        work_authorization: {
+          ...exampleRaw.work_authorization,
+          salary_expectation: "120000"
+        }
+      }
+    }
+  );
+
+  await run();
+
+  assert.equal(w.document.getElementById("sal-txt").value, "");
+  assert.equal(w.document.getElementById("sal-num").value, "");
+  assert.ok(w.document.getElementById("sal-txt").classList.contains("iaf-suggested"));
+  assert.ok(w.document.getElementById("sal-num").classList.contains("iaf-suggested"));
+  assert.equal(messages.some((m) => m.type === "SAVE_QA"), false);
+  assert.equal(messages.some((m) => m.type === "REGISTER_UNANSWERED"), false);
+});

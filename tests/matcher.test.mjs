@@ -453,3 +453,33 @@ test("boolean prompt guard, education-scoped grade, phone dial split, and trunca
   assert.equal(Profile.isValidPdfBytes(Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")), false);
   assert.equal(Profile.isValidPdfBytes(Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")), true);
 });
+
+test("expected salary is strictly suggestion-only across number, text, and textarea inputs", () => {
+  const salProf = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    work_authorization: {
+      ...exampleRaw.work_authorization,
+      salary_expectation: "120000"
+    }
+  }).profile;
+
+  const numRes = Matcher.matchField({ kind: "text", tag: "input", type: "number", label: "Expected Salary" }, salProf);
+  assert.equal(numRes.action, "suggest");
+  assert.equal(numRes.value, "120000");
+
+  const txtRes = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "Salary expectation" }, salProf);
+  assert.equal(txtRes.action, "suggest");
+  assert.equal(txtRes.value, "120000");
+
+  const taRes = Matcher.matchField({ kind: "textarea", tag: "textarea", type: "textarea", label: "Desired salary" }, salProf);
+  assert.equal(taRes.action, "suggest");
+  assert.equal(taRes.value, "120000");
+
+  const emptySalProf = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    work_authorization: { ...exampleRaw.work_authorization, salary_expectation: "" }
+  }).profile;
+  const emptyRes = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "Expected Salary" }, emptySalProf);
+  assert.equal(emptyRes.action, "none");
+  assert.equal(emptyRes.value, null);
+});

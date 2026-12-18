@@ -671,7 +671,10 @@
       return { action: "fill", value: validStr(wa.notice_period), source: "work_authorization.notice_period" };
     }
     if (hasKeyword(matchText, ["salary expectation", "expected salary", "expected ctc", "desired salary", "expected compensation", "expected stipend"])) {
-      return { action: "fill", value: validStr(wa.salary_expectation), source: "work_authorization.salary_expectation" };
+      const val = validStr(wa.salary_expectation);
+      return val
+        ? { action: "suggest", value: val, source: "work_authorization.salary_expectation" }
+        : { action: "none", value: null, source: "" };
     }
 
     // Jurisdiction-aware Work Authorization & Visa Sponsorship (never assumes unscoped legacy booleans)
