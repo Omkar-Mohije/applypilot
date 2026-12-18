@@ -172,30 +172,45 @@
     return Array.from(found).filter(Boolean);
   }
 
-  function detectWorkAuthJurisdiction(field, ctx = {}) {
+  function inspectWorkAuthContext(field, ctx = {}) {
     const fieldText = [field.label, field.ariaLabel, field.helper].filter(Boolean).join(" ");
     const ctxText = [ctx.sectionHeading || field.sectionHeading, ctx.formCountry].filter(Boolean).join(" ");
 
     const labelCountries = extractCountryCodes(fieldText);
     const ctxCountries = extractCountryCodes(ctxText);
 
-    // Ambiguous / multi-country question
-    if (labelCountries.length > 1) return null;
+    if (labelCountries.length > 1) return { status: "ambiguous" };
 
     if (labelCountries.length === 1) {
       const target = labelCountries[0];
       if (ctxCountries.length >= 1 && !ctxCountries.includes(target)) {
-        // Contradictory jurisdiction between section/form context and field label
-        return null;
+        return { status: "ambiguous" };
       }
-      return target;
+      return { status: "country", countryCode: target };
     }
 
-    if (ctxCountries.length === 1) {
-      return ctxCountries[0];
-    }
+    if (ctxCountries.length > 1) return { status: "ambiguous" };
+    if (ctxCountries.length === 1) return { status: "country", countryCode: ctxCountries[0] };
+    return { status: "unspecified" };
+  }
 
-    // Unclear or multiple countries in context -> manual completion
+  function detectWorkAuthJurisdiction(field, ctx = {}) {
+    const info = inspectWorkAuthContext(field, ctx);
+    return info.status === "country" ? info.countryCode : null;
+  }
+
+  function resolveWorkAuthAnswer(entry, isSponsorshipQ, isWorkAuthQ, yesNoQ) {
+    if (!entry || typeof entry !== "object") return null;
+    if (isSponsorshipQ) {
+      const yn = toYesNo(entry.requires_sponsorship);
+      if (yn) return { value: yn, key: "requires_sponsorship" };
+    }
+    if (isWorkAuthQ) {
+      const yn = toYesNo(entry.authorized_to_work);
+      if (yesNoQ && yn) return { value: yn, key: "authorized_to_work" };
+      const val = validStr(entry.work_authorization) || yn;
+      if (val) return { value: val, key: "authorized_to_work" };
+    }
     return null;
   }
 
@@ -680,27 +695,35 @@
         : { action: "none", value: null, source: "" };
     }
 
-    // Jurisdiction-aware Work Authorization & Visa Sponsorship (never assumes unscoped legacy booleans)
+    // Jurisdiction-aware Work Authorization & Visa Sponsorship
+    // 1) Named country with mapping -> fill; 2) Named unmapped or ambiguous -> manual; 3) Unspecified country -> suggest home/default if present
     const isSponsorshipQ = hasKeyword(matchText, ["sponsorship", "visa sponsorship", "require sponsorship", "need sponsorship", "sponsor"]);
     const isWorkAuthQ = hasKeyword(matchText, ["work authorization", "work authorisation", "authorized to work", "authorised to work", "eligible to work", "legally authorized", "legally authorised", "right to work"]);
     if (isSponsorshipQ || isWorkAuthQ) {
-      const countryCode = detectWorkAuthJurisdiction(field, ctx);
-      if (!countryCode) {
+      const jurisdiction = inspectWorkAuthContext(field, ctx);
+      if (jurisdiction.status === "ambiguous") {
         return { action: "none", value: null, source: "work_auth_manual" };
       }
-      const countryEntry = wa.by_country && wa.by_country[countryCode];
-      if (!countryEntry) {
+      if (jurisdiction.status === "country") {
+        const countryCode = jurisdiction.countryCode;
+        const countryEntry = wa.by_country && wa.by_country[countryCode];
+        const resolved = resolveWorkAuthAnswer(countryEntry, isSponsorshipQ, isWorkAuthQ, yesNoQ);
+        if (resolved) {
+          return { action: "fill", value: resolved.value, source: `work_authorization.by_country.${countryCode}.${resolved.key}` };
+        }
         return { action: "none", value: null, source: "work_auth_manual" };
       }
-      if (isSponsorshipQ) {
-        const yn = toYesNo(countryEntry.requires_sponsorship);
-        if (yn) return { action: "fill", value: yn, source: `work_authorization.by_country.${countryCode}.requires_sponsorship` };
+
+      // Unspecified country -> suggest using home-country by_country entry or explicit default/legacy fields (never auto-fill)
+      const homeIso = toIsoCountryCode(p.country) || toIsoCountryCode(p.country_code);
+      const homeEntry = homeIso && wa.by_country ? wa.by_country[homeIso] : null;
+      const homeResolved = resolveWorkAuthAnswer(homeEntry, isSponsorshipQ, isWorkAuthQ, yesNoQ);
+      if (homeResolved) {
+        return { action: "suggest", value: homeResolved.value, source: `work_authorization.suggest.${homeIso}.${homeResolved.key}` };
       }
-      if (isWorkAuthQ) {
-        const yn = toYesNo(countryEntry.authorized_to_work);
-        if (yesNoQ && yn) return { action: "fill", value: yn, source: `work_authorization.by_country.${countryCode}.authorized_to_work` };
-        const val = validStr(countryEntry.work_authorization) || yn;
-        if (val) return { action: "fill", value: val, source: `work_authorization.by_country.${countryCode}.authorized_to_work` };
+      const defaultResolved = resolveWorkAuthAnswer(wa, isSponsorshipQ, isWorkAuthQ, yesNoQ);
+      if (defaultResolved) {
+        return { action: "suggest", value: defaultResolved.value, source: `work_authorization.suggest.default.${defaultResolved.key}` };
       }
       return { action: "none", value: null, source: "work_auth_manual" };
     }

@@ -184,19 +184,39 @@ test("country-specific work authorization handles Indian, international, missing
   }, multiProf);
   assert.equal(ukAuth.action, "none");
 
-  // Missing / unclear country -> manual (must not assume applicant nationality or personal.country)
+  // Missing / unclear country -> suggest using home-country answer when available (never auto-fill)
   const unclearAuth = Matcher.matchField({
     kind: "radio_group", tag: "input", type: "radio",
     label: "Are you legally authorized to work?"
   }, multiProf);
-  assert.equal(unclearAuth.action, "none");
+  assert.equal(unclearAuth.action, "suggest");
+  assert.equal(unclearAuth.value, "Yes");
 
-  // Lowercase "us" or "in" in ordinary prose must NOT trigger US or IN jurisdiction
+  const unclearSpon = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Will you require sponsorship?"
+  }, multiProf);
+  assert.equal(unclearSpon.action, "suggest");
+  assert.equal(unclearSpon.value, "No");
+
+  // Generic question when profile has neither home-country match nor default -> manual (none)
+  const noHomeProf = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    personal: { ...exampleRaw.personal, country: "France", country_code: "FR" },
+    work_authorization: { by_country: { IN: { authorized_to_work: true, requires_sponsorship: false } } }
+  }).profile;
+  assert.equal(
+    Matcher.matchField({ kind: "radio_group", tag: "input", type: "radio", label: "Are you authorized to work?" }, noHomeProf).action,
+    "none"
+  );
+
+  // Lowercase "us" or "in" in ordinary prose must NOT trigger US or IN jurisdiction (falls back to suggest at most)
   const prosePronoun = Matcher.matchField({
     kind: "radio_group", tag: "input", type: "radio",
     label: "Are you legally authorized to work with us in this role?"
   }, multiProf);
-  assert.equal(prosePronoun.action, "none");
+  assert.equal(prosePronoun.action, "suggest");
+  assert.equal(prosePronoun.value, "Yes");
 
   // Contradictory jurisdiction between section and field -> manual
   const contradictory = Matcher.matchField({
@@ -206,14 +226,20 @@ test("country-specific work authorization handles Indian, international, missing
   }, multiProf);
   assert.equal(contradictory.action, "none");
 
-  // Multi-country question -> manual
+  // Multi-country ambiguous phrasing -> manual (never auto-filled or suggested)
   const multiQ = Matcher.matchField({
     kind: "radio_group", tag: "input", type: "radio",
     label: "Are you authorized to work in the US or India?"
   }, multiProf);
   assert.equal(multiQ.action, "none");
 
-  // Legacy unscoped profile must NOT auto-fill international or unclear questions
+  const usOrCanada = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Are you legally authorized to work in the US or Canada?"
+  }, multiProf);
+  assert.equal(usOrCanada.action, "none");
+
+  // Legacy unscoped profile must NOT auto-fill international questions, and only suggests on generic prompts
   const legacyProf = Profile.validateAndNormalizeProfile({
     ...exampleRaw,
     work_authorization: { authorized_to_work: true, requires_sponsorship: false }
@@ -226,13 +252,12 @@ test("country-specific work authorization handles Indian, international, missing
     }, legacyProf).action,
     "none"
   );
-  assert.equal(
-    Matcher.matchField({
-      kind: "radio_group", tag: "input", type: "radio",
-      label: "Are you legally authorized to work?"
-    }, legacyProf).action,
-    "none"
-  );
+  const legacyGeneric = Matcher.matchField({
+    kind: "radio_group", tag: "input", type: "radio",
+    label: "Are you legally authorized to work?"
+  }, legacyProf);
+  assert.equal(legacyGeneric.action, "suggest");
+  assert.equal(legacyGeneric.value, "Yes");
 });
 
 test("bridge URL validation and ATS permission helpers enforce least privilege", () => {
