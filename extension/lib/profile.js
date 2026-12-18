@@ -120,17 +120,101 @@
     );
   }
 
+  const LEGACY_QA_SCOPE = "__legacy__";
+  const DISALLOWED_OBJ_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+  function computeScopeKey(rawUrl) {
+    if (!rawUrl) return "";
+    try {
+      const u = new URL(String(rawUrl));
+      if (!["http:", "https:"].includes(u.protocol) || !u.hostname) return "";
+      const host = u.hostname.toLowerCase();
+      const seg = (u.pathname.split("/").filter(Boolean)[0] || "").toLowerCase();
+      return `${host}|${seg}`;
+    } catch (_e) {
+      return "";
+    }
+  }
+
+  function isValidScopeKey(key) {
+    if (typeof key !== "string" || DISALLOWED_OBJ_KEYS.has(key)) return false;
+    if (key === LEGACY_QA_SCOPE) return true;
+    return /^[a-z0-9.-]+\|[a-z0-9._~%-]*$/i.test(key);
+  }
+
+  function validateQaAnswerValue(rawVal) {
+    const val = cleanStr(rawVal);
+    if (!val || val.length > 4000 || isSensitiveFieldText(val) || CONSENT_FIELD_RE.test(val)) return "";
+    return val;
+  }
+
   function sanitizeQaCache(cache) {
     const cleaned = {};
     if (!isPlainObject(cache)) return cleaned;
+
+    const putScoped = (scopeKey, normQ, answer, savedAt) => {
+      if (!cleaned[scopeKey]) cleaned[scopeKey] = {};
+      cleaned[scopeKey][normQ] = { answer, savedAt };
+    };
+
+    // Pass 1: preserve already-scoped objects { [scopeKey]: { [normQ]: { answer, savedAt } } }
+    for (const [rawScope, rawBucket] of Object.entries(cache)) {
+      if (!isPlainObject(rawBucket)) continue;
+      const scopeKey = rawScope === LEGACY_QA_SCOPE ? LEGACY_QA_SCOPE : rawScope.toLowerCase().trim();
+      if (!isValidScopeKey(scopeKey)) continue;
+      for (const [qKey, entry] of Object.entries(rawBucket)) {
+        if (DISALLOWED_OBJ_KEYS.has(qKey)) continue;
+        const norm = normalizeText(qKey);
+        if (isProtectedQaKey(norm)) continue;
+        const answer = validateQaAnswerValue(isPlainObject(entry) ? entry.answer : entry);
+        if (!answer) continue;
+        const rawTs = isPlainObject(entry) ? Number(entry.savedAt) : NaN;
+        const savedAt = Number.isFinite(rawTs) && rawTs >= 0 ? rawTs : 0;
+        putScoped(scopeKey, norm, answer, savedAt);
+      }
+    }
+
+    // Pass 2: idempotently migrate legacy flat string entries to __legacy__ without overwriting existing entries
     for (const [k, v] of Object.entries(cache)) {
+      if (isPlainObject(v) || DISALLOWED_OBJ_KEYS.has(k)) continue;
       const norm = normalizeText(k);
       if (isProtectedQaKey(norm)) continue;
-      const val = cleanStr(v);
-      if (!val || val.length > 4000 || isSensitiveFieldText(val) || CONSENT_FIELD_RE.test(val)) continue;
-      cleaned[norm] = val;
+      const answer = validateQaAnswerValue(v);
+      if (!answer) continue;
+      if (!cleaned[LEGACY_QA_SCOPE] || !Object.prototype.hasOwnProperty.call(cleaned[LEGACY_QA_SCOPE], norm)) {
+        putScoped(LEGACY_QA_SCOPE, norm, answer, 0);
+      }
     }
+
     return cleaned;
+  }
+
+  function countQaEntries(cache) {
+    if (!isPlainObject(cache)) return 0;
+    let total = 0;
+    for (const val of Object.values(cache)) {
+      if (isPlainObject(val)) {
+        total += Object.keys(val).length;
+      } else if (typeof val === "string") {
+        total += 1;
+      }
+    }
+    return total;
+  }
+
+  function mergeQaCaches(baseCache, overrideCache) {
+    const base = sanitizeQaCache(baseCache);
+    const over = sanitizeQaCache(overrideCache);
+    for (const [scopeKey, bucket] of Object.entries(over)) {
+      if (!base[scopeKey]) base[scopeKey] = {};
+      for (const [normQ, entry] of Object.entries(bucket)) {
+        const cur = base[scopeKey][normQ];
+        if (!cur || (entry.savedAt || 0) >= (cur.savedAt || 0)) {
+          base[scopeKey][normQ] = entry;
+        }
+      }
+    }
+    return base;
   }
 
   function parseBoolOrNull(v) {
@@ -391,7 +475,7 @@
 
     const rawCache = raw.custom_qa_cache;
     const custom_qa_cache = sanitizeQaCache(rawCache);
-    if (isPlainObject(rawCache) && Object.keys(rawCache).length > Object.keys(custom_qa_cache).length) {
+    if (isPlainObject(rawCache) && countQaEntries(rawCache) > countQaEntries(custom_qa_cache)) {
       warnings.push("Sensitive or protected entries were removed from custom_qa_cache");
     }
 
@@ -425,12 +509,17 @@
     PROTECTED_LEARN_RE,
     OTHER_PERSON_SECTION_RE,
     COUNTRY_CODE_MAP,
+    LEGACY_QA_SCOPE,
     normalizeText,
     toIsoCountryCode,
     isSensitiveFieldText,
     isProtectedQaKey,
     isValidPdfBytes,
+    computeScopeKey,
+    isValidScopeKey,
     sanitizeQaCache,
+    countQaEntries,
+    mergeQaCaches,
     validateAndNormalizeProfile
   };
 

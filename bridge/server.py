@@ -20,6 +20,7 @@ import re
 import secrets
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -276,6 +277,14 @@ def make_handler(cfg):
                 self._send_json(422, {"error": "Rejected empty or protected Q&A"})
                 return
 
+            raw_scope = body.get("scopeKey")
+            scope_key = None
+            if raw_scope is not None:
+                scope_key = str(raw_scope).strip().lower()
+                if not re.fullmatch(r"[a-z0-9.-]+\|[a-z0-9._~%-]*", scope_key) or scope_key == "__legacy__":
+                    self._send_json(422, {"error": "Invalid scopeKey"})
+                    return
+
             with PROFILE_LOCK:
                 if cfg.profile.is_file():
                     try:
@@ -288,7 +297,14 @@ def make_handler(cfg):
                 cache = profile.get("custom_qa_cache")
                 if not isinstance(cache, dict):
                     cache = {}
-                cache[question] = answer
+                if scope_key is not None:
+                    bucket = cache.get(scope_key)
+                    if not isinstance(bucket, dict):
+                        bucket = {}
+                    bucket[question] = {"answer": answer, "savedAt": int(time.time() * 1000)}
+                    cache[scope_key] = bucket
+                else:
+                    cache[question] = answer
                 profile["custom_qa_cache"] = cache
                 try:
                     atomic_write_json(cfg.profile, profile)

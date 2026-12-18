@@ -97,7 +97,7 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
     res.end(FORM_HTML);
   });
 
-  await new Promise((resolve) => formServer.listen(8765, "127.0.0.1", resolve));
+  await new Promise((resolve) => formServer.listen(8765, resolve));
   await new Promise((resolve) => unpermittedServer.listen(0, "127.0.0.1", resolve));
   const unpermittedPort = unpermittedServer.address().port;
 
@@ -225,9 +225,9 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
       const { profile } = await chrome.storage.local.get("profile");
       return profile.custom_qa_cache;
     });
-    assert.equal(cacheAfterSynthetic["how did you hear about us"], undefined);
+    assert.equal(cacheAfterSynthetic["127.0.0.1|form.html"]?.["how did you hear about us"], undefined);
 
-    // 5. Real trusted user input (Playwright fill + Tab) MUST be cached
+    // 5. Real trusted user input (Playwright fill + Tab) MUST be cached under sender URL scope
     await formPage.fill("#hear", "");
     await formPage.type("#hear", "Campus Job Board");
     await formPage.press("#hear", "Tab");
@@ -237,9 +237,9 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
       const { profile } = await chrome.storage.local.get("profile");
       return profile.custom_qa_cache;
     });
-    assert.equal(cacheAfterTrusted["how did you hear about us"], "Campus Job Board");
-    assert.equal(cacheAfterTrusted["first name"], undefined);
-    assert.equal(cacheAfterTrusted["pin code"], undefined);
+    assert.equal(cacheAfterTrusted["127.0.0.1|form.html"]?.["how did you hear about us"]?.answer, "Campus Job Board");
+    assert.equal(cacheAfterTrusted["127.0.0.1|form.html"]?.["first name"], undefined);
+    assert.equal(cacheAfterTrusted["127.0.0.1|form.html"]?.["pin code"], undefined);
 
     // 6. Dynamic step mount must NOT auto-fill without user click on HUD Fill Step
     await formPage.click("#next-step");
@@ -279,6 +279,28 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
       const el = document.getElementById("step2-country");
       return el && el.value === "United States";
     }, null, { timeout: 5000 });
+
+    // Cross-host check: open http://localhost:8765/form.html -> answer learned on 127.0.0.1 must ONLY suggest, never auto-fill
+    const crossHostPage = await context.newPage();
+    await crossHostPage.goto("http://localhost:8765/form.html");
+    const crossTabId = await sw.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ url: "http://localhost:8765/*" });
+      return tab.id;
+    });
+    const crossTrig = await context.newPage();
+    await crossTrig.goto(`chrome-extension://${extId}/popup.html`);
+    const crossRes = await crossTrig.evaluate((tabId) =>
+      new Promise((resolve) => chrome.runtime.sendMessage({ type: "START_AUTOFILL", tabId, injectFirst: true }, resolve))
+    , crossTabId);
+    assert.equal(crossRes.ok, true);
+    await crossTrig.close();
+    await crossHostPage.bringToFront();
+
+    await crossHostPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 5000 });
+    assert.equal(await crossHostPage.inputValue("#hear"), "", "Answer learned on 127.0.0.1 must not auto-fill on localhost");
+    const crossHearSuggested = await crossHostPage.evaluate(() => document.getElementById("hear")?.classList.contains("iaf-suggested"));
+    assert.equal(crossHearSuggested, true, "Cross-host Q&A hit should be flagged as suggestion-only");
+    await crossHostPage.close();
 
     // Test Template download, redacted Diagnostics, and 2-step Clear Local Data in a fresh popup pass
     const diagPopup = await context.newPage();

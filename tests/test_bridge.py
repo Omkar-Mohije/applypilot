@@ -129,6 +129,12 @@ try:
     for i in range(12):
         assert saved["custom_qa_cache"][f"open question {i}"] == f"Answer {i}"
 
+    # Scoped Q&A writes & invalid scopeKey rejection
+    assert post(json.dumps({"scopeKey": "__legacy__", "question": "Open q", "answer": "Val"}).encode("utf-8"))[0] == 422
+    assert post(json.dumps({"scopeKey": "boards.greenhouse.io|anthropic", "question": "Open q", "answer": "Campus"}).encode("utf-8"))[0] == 200
+    saved_scoped = json.loads(profile_path.read_text(encoding="utf-8"))
+    assert saved_scoped["custom_qa_cache"]["boards.greenhouse.io|anthropic"]["open q"]["answer"] == "Campus"
+
     # Malformed profile.json should return generic 500 without leaking filesystem path
     profile_path.write_text("{corrupt", encoding="utf-8")
     st_bad, body_bad, _ = call("/profile", headers=ok_hdr)

@@ -4,10 +4,13 @@
 
   const ProfileLib = typeof require === "function" ? require("./profile.js") : root.IAFProfile;
   const {
+    LEGACY_QA_SCOPE,
     normalizeText,
     toIsoCountryCode,
     isSensitiveFieldText,
     isProtectedQaKey,
+    computeScopeKey,
+    sanitizeQaCache,
     CONSENT_FIELD_RE,
     DEMOGRAPHIC_RE,
     SCHOOL_LEVEL_RE,
@@ -718,17 +721,51 @@
       return { action: "none", value: null, source: "" };
     }
 
-    // Tier 2: Custom Q&A cache (never auto-fills textareas or long answers, never retrieves protected/legal/sensitive keys)
+    // Tier 2: Host+path scoped Q&A cache
+    // Same-scope short single-line input (<= 120 chars) may auto-fill; cross-scope, legacy, textarea, richtext, or long answers only suggest.
     const qaLabel = field.label || field.ariaLabel || field.placeholder || "";
     const normLabel = normalizeText(qaLabel);
-    const qaCache = profile.custom_qa_cache || {};
-    if (normLabel && field.kind !== "checkbox" && !isProtectedQaKey(normLabel)) {
-      const cachedVal = validStr(qaCache[normLabel]);
-      if (cachedVal && !isSensitiveFieldText(cachedVal) && !CONSENT_FIELD_RE.test(cachedVal)) {
-        if (field.tag === "textarea" || field.kind === "richtext" || cachedVal.length > 120) {
-          return { action: "suggest", value: cachedVal, source: "custom_qa_cache" };
+    const rawCache = profile.custom_qa_cache;
+    if (normLabel && field.kind !== "checkbox" && !isProtectedQaKey(normLabel) && rawCache && typeof rawCache === "object") {
+      const qaCache = sanitizeQaCache(rawCache);
+      const currentScope = ctx.pageScope || (ctx.pageUrl ? computeScopeKey(ctx.pageUrl) : "");
+
+      if (currentScope && currentScope !== LEGACY_QA_SCOPE && Object.prototype.hasOwnProperty.call(qaCache, currentScope)) {
+        const sameBucket = qaCache[currentScope];
+        if (sameBucket && Object.prototype.hasOwnProperty.call(sameBucket, normLabel)) {
+          const cachedVal = validStr(sameBucket[normLabel]?.answer);
+          if (cachedVal) {
+            if (field.tag !== "textarea" && field.kind !== "richtext" && cachedVal.length <= 120) {
+              return { action: "fill", value: cachedVal, source: "custom_qa_cache" };
+            }
+            return { action: "suggest", value: cachedVal, source: "custom_qa_cache" };
+          }
         }
-        return { action: "fill", value: cachedVal, source: "custom_qa_cache" };
+      }
+
+      // Cross-scope or reserved __legacy__ hits are ALWAYS suggestion-only
+      let bestOther = null;
+      let bestIsLegacy = true;
+      let bestTs = -1;
+      for (const [scopeKey, bucket] of Object.entries(qaCache)) {
+        if (scopeKey === currentScope || !bucket || !Object.prototype.hasOwnProperty.call(bucket, normLabel)) continue;
+        const entry = bucket[normLabel];
+        const ans = validStr(entry?.answer);
+        if (!ans) continue;
+        const isLeg = scopeKey === LEGACY_QA_SCOPE;
+        const ts = Number(entry?.savedAt) || 0;
+        if (!bestOther || (bestIsLegacy && !isLeg) || (bestIsLegacy === isLeg && ts > bestTs)) {
+          bestOther = ans;
+          bestIsLegacy = isLeg;
+          bestTs = ts;
+        }
+      }
+      if (bestOther) {
+        return {
+          action: "suggest",
+          value: bestOther,
+          source: bestIsLegacy ? "custom_qa_cache:legacy" : "custom_qa_cache:cross_scope"
+        };
       }
     }
 

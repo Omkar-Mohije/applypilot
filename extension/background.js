@@ -298,8 +298,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!elId || elId.length > 32 || !normQ || IAFProfile.isProtectedQaKey(normQ)) continue;
           itemsMap.set(elId, normQ);
         }
+        const regUrl = sender.url && /^https?:/i.test(sender.url) ? sender.url : sender.tab?.url;
+        const regScopeKey = IAFProfile.computeScopeKey(regUrl);
         entry.registeredFrames.add(sender.frameId);
-        entry.frameRegistrations.set(frameToken, { frameId: sender.frameId, items: itemsMap });
+        entry.frameRegistrations.set(frameToken, { frameId: sender.frameId, scopeKey: regScopeKey, items: itemsMap });
         sendResponse({ ok: true, count: itemsMap.size });
         return;
       }
@@ -434,7 +436,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           const { profile: existing } = await chrome.storage.local.get("profile");
           if (existing?.custom_qa_cache) {
-            bridgeRaw.custom_qa_cache = { ...(bridgeRaw.custom_qa_cache || {}), ...existing.custom_qa_cache };
+            bridgeRaw.custom_qa_cache = IAFProfile.mergeQaCaches(bridgeRaw.custom_qa_cache, existing.custom_qa_cache);
           }
           const { profile, warnings } = IAFProfile.validateAndNormalizeProfile(bridgeRaw);
           await chrome.storage.local.set({ profile });
@@ -497,16 +499,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
 
+        const senderUrl = sender.url && /^https?:/i.test(sender.url) ? sender.url : sender.tab?.url;
+        const senderScope = IAFProfile.computeScopeKey(senderUrl);
+        const scopeKey = sender.frameId === 0 && reg.scopeKey ? reg.scopeKey : senderScope;
+        if (!scopeKey || scopeKey === IAFProfile.LEGACY_QA_SCOPE) {
+          sendResponse({ ok: false, error: "Could not derive valid scope from sender URL" });
+          return;
+        }
+
         entry.consumedQaKeys.add(consumeKey);
         reg.items.delete(elId);
 
         const result = await withProfileLock(async () => {
           const { profile } = await chrome.storage.local.get("profile");
           if (!profile) return { ok: false, error: "No active profile loaded" };
-          profile.custom_qa_cache = IAFProfile.sanitizeQaCache({
-            ...(profile.custom_qa_cache || {}),
-            [normQuestion]: answer
-          });
+          const scopedCache = IAFProfile.sanitizeQaCache(profile.custom_qa_cache);
+          const existingBucket = scopedCache[scopeKey] || {};
+          scopedCache[scopeKey] = {
+            ...existingBucket,
+            [normQuestion]: { answer, savedAt: Date.now() }
+          };
+          profile.custom_qa_cache = IAFProfile.sanitizeQaCache(scopedCache);
           await chrome.storage.local.set({ profile });
 
           let syncedToDisk = false;
@@ -518,7 +531,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ question: normQuestion, answer })
+                  body: JSON.stringify({ scopeKey, question: normQuestion, answer })
                 },
                 1500
               );
@@ -527,7 +540,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               syncedToDisk = false;
             }
           }
-          return { ok: true, syncedToDisk };
+          return { ok: true, scopeKey, syncedToDisk };
         });
         sendResponse(result);
         return;

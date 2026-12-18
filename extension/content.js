@@ -562,7 +562,8 @@
           sectionHeading: field.sectionHeading,
           ancestorHints: field.ancestorHints,
           eduIdx: field.blockIndex,
-          expIdx: field.blockIndex
+          expIdx: field.blockIndex,
+          pageUrl: globalThis.location?.href || ""
         };
 
         if (field.kind === "file") {

@@ -442,7 +442,8 @@ document.getElementById("btn-copy-diag")?.addEventListener("click", async () => 
       workAuthCountries: Object.keys(p.work_authorization?.by_country || {}),
       customAnswersCount: Array.isArray(p.custom_answers) ? p.custom_answers.length : 0
     } : null,
-    qaCacheEntries: Object.keys(p?.custom_qa_cache || {}).length,
+    qaCacheScopes: Object.keys(p?.custom_qa_cache || {}).length,
+    qaCacheEntries: IAFProfile.countQaEntries(p?.custom_qa_cache),
     settings: {
       resumeChoice: store.resumeChoice || "primary",
       skipFilled: store.skipFilled !== undefined ? Boolean(store.skipFilled) : true,

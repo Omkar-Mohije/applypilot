@@ -158,7 +158,7 @@ test("background rejects unauthorized frames, expired/invalid runTokens, unrelat
   }, evilSender);
   assert.equal(evilSave.ok, false);
 
-  // 7. Legitimate SAVE_QA succeeds once
+  // 7. Legitimate SAVE_QA succeeds once under sender-derived scope
   const okSave = await call({
     type: "SAVE_QA",
     runToken: runMsg.runToken,
@@ -168,7 +168,7 @@ test("background rejects unauthorized frames, expired/invalid runTokens, unrelat
     answer: "University Board"
   }, topSender);
   assert.equal(okSave.ok, true);
-  assert.equal(storage.profile.custom_qa_cache["how did you hear about us"], "University Board");
+  assert.equal(storage.profile.custom_qa_cache["company.example|apply"]["how did you hear about us"].answer, "University Board");
 
   // 8. Replayed SAVE_QA for the same elId is rejected
   const replaySave = await call({
@@ -180,7 +180,7 @@ test("background rejects unauthorized frames, expired/invalid runTokens, unrelat
     answer: "Poisoned Replay"
   }, topSender);
   assert.equal(replaySave.ok, false);
-  assert.equal(storage.profile.custom_qa_cache["how did you hear about us"], "University Board");
+  assert.equal(storage.profile.custom_qa_cache["company.example|apply"]["how did you hear about us"].answer, "University Board");
 
   // 9. Remote bridgeUrl in storage is rejected by BRIDGE_HEALTH
   storage.bridgeUrl = "https://attacker.example";
@@ -244,4 +244,50 @@ test("background DETECT_TAB_ATS uses frame 0 only, guards oversized PDF/non-obje
   const popupClear = await harness.call({ type: "CLEAR_ALL_DATA" }, popupSender);
   assert.equal(popupClear.ok, true);
   assert.equal(harness.isClearDocsCalled(), true);
+});
+
+test("background SAVE_QA derives scopeKey from sender URL, ignores spoofed payload scope, and CLEAR_ALL_DATA wipes cache", async () => {
+  const harness = createBgHarness();
+  const topSender = {
+    id: "ext-test-id",
+    tab: { id: 77, url: "https://boards.greenhouse.io/Anthropic/jobs/555" },
+    frameId: 0,
+    origin: "https://boards.greenhouse.io",
+    url: "https://boards.greenhouse.io/Anthropic/jobs/555"
+  };
+
+  await harness.call({ type: "START_AUTOFILL", tabId: 77, injectFirst: false }, topSender);
+  const runToken = harness.sentToTab.find((m) => m.tabId === 77 && m.msg.type === "RUN_AUTOFILL_FRAME").msg.runToken;
+
+  await harness.call({
+    type: "REGISTER_UNANSWERED",
+    runToken,
+    frameToken: "ft-scope",
+    items: [{ elId: "q-1", question: "how did you hear about us" }]
+  }, topSender);
+
+  // Spoofed scopeKey / pageScope / url in message payload must be ignored
+  const saveRes = await harness.call({
+    type: "SAVE_QA",
+    runToken,
+    frameToken: "ft-scope",
+    elId: "q-1",
+    question: "how did you hear about us",
+    answer: "Engineering blog",
+    scopeKey: "attacker.example|spoofed",
+    pageScope: "other.example|fake",
+    url: "https://other.example/fake"
+  }, topSender);
+
+  assert.equal(saveRes.ok, true);
+  const cache = harness.storage.profile.custom_qa_cache;
+  assert.equal(cache["attacker.example|spoofed"], undefined);
+  assert.equal(cache["other.example|fake"], undefined);
+  assert.equal(cache["boards.greenhouse.io|anthropic"]["how did you hear about us"].answer, "Engineering blog");
+  assert.equal(typeof cache["boards.greenhouse.io|anthropic"]["how did you hear about us"].savedAt, "number");
+
+  const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
+  const clearRes = await harness.call({ type: "CLEAR_ALL_DATA" }, popupSender);
+  assert.equal(clearRes.ok, true);
+  assert.equal(harness.storage.profile, undefined);
 });

@@ -41,10 +41,12 @@ test("profile validation strips sensitive, identity, consent, demographic, legal
     "have you ever been convicted of a felony",
     "referee email"
   ];
+  const leg = profile.custom_qa_cache[Profile.LEGACY_QA_SCOPE] || {};
   for (const k of blockedKeys) {
     assert.equal(profile.custom_qa_cache[k], undefined, `Expected '${k}' to be stripped`);
+    assert.equal(leg[k], undefined, `Expected legacy '${k}' to be stripped`);
   }
-  assert.equal(profile.custom_qa_cache["how did you hear about us"], "University career portal");
+  assert.equal(leg["how did you hear about us"].answer, "University career portal");
 
   // Adversarial casing and wording variations
   const sanitized = Profile.sanitizeQaCache({
@@ -55,7 +57,7 @@ test("profile validation strips sensitive, identity, consent, demographic, legal
     "Emergency Contact Phone": "999",
     "Preferred Start Date / Availability": "June 2027"
   });
-  assert.deepEqual(Object.keys(sanitized), ["preferred start date availability"]);
+  assert.deepEqual(Object.keys(sanitized[Profile.LEGACY_QA_SCOPE] || {}), ["preferred start date availability"]);
 });
 
 test("profile validation preserves legacy schemas and surfaces helpful warnings", () => {
@@ -482,4 +484,80 @@ test("expected salary is strictly suggestion-only across number, text, and texta
   const emptyRes = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "Expected Salary" }, emptySalProf);
   assert.equal(emptyRes.action, "none");
   assert.equal(emptyRes.value, null);
+});
+
+test("custom Q&A cache scopes to host+first-path, suggests cross-scope/textarea/legacy, and migrates idempotently", () => {
+  assert.equal(Profile.computeScopeKey("https://boards.greenhouse.io/Anthropic/jobs/5183"), "boards.greenhouse.io|anthropic");
+  assert.equal(Profile.computeScopeKey("https://jobs.acme.com/"), "jobs.acme.com|");
+
+  // Legacy flat entries migrate under __legacy__, never overwriting newer scoped entries
+  const mixedRaw = {
+    ...exampleRaw,
+    custom_qa_cache: {
+      "how did you hear about us": "Legacy Global Answer",
+      "boards.greenhouse.io|anthropic": {
+        "how did you hear about us": { answer: "Greenhouse AI Newsletter", savedAt: 2000 },
+        "favorite project": { answer: "x".repeat(130), savedAt: 2000 }
+      }
+    }
+  };
+  const pass1 = Profile.validateAndNormalizeProfile(mixedRaw).profile;
+  const pass2 = Profile.validateAndNormalizeProfile(pass1).profile;
+  assert.deepEqual(pass1.custom_qa_cache, pass2.custom_qa_cache);
+  assert.equal(pass1.custom_qa_cache["boards.greenhouse.io|anthropic"]["how did you hear about us"].answer, "Greenhouse AI Newsletter");
+  assert.equal(pass1.custom_qa_cache[Profile.LEGACY_QA_SCOPE]["how did you hear about us"].answer, "Legacy Global Answer");
+
+  // Same-scope short single-line input fills
+  const sameScope = Matcher.matchField(
+    { kind: "text", tag: "input", type: "text", label: "How did you hear about us?" },
+    pass1,
+    { pageUrl: "https://boards.greenhouse.io/anthropic/jobs/9999" }
+  );
+  assert.equal(sameScope.action, "fill");
+  assert.equal(sameScope.value, "Greenhouse AI Newsletter");
+
+  // Same-scope textarea only suggests
+  const sameScopeTa = Matcher.matchField(
+    { kind: "textarea", tag: "textarea", type: "textarea", label: "How did you hear about us?" },
+    pass1,
+    { pageUrl: "https://boards.greenhouse.io/anthropic/jobs/9999" }
+  );
+  assert.equal(sameScopeTa.action, "suggest");
+
+  // Same-scope answer > 120 chars only suggests
+  const sameScopeLong = Matcher.matchField(
+    { kind: "text", tag: "input", type: "text", label: "Favorite project" },
+    pass1,
+    { pageUrl: "https://boards.greenhouse.io/anthropic/jobs/9999" }
+  );
+  assert.equal(sameScopeLong.action, "suggest");
+
+  // Cross-scope (different host OR different first path segment) only suggests
+  const diffHost = Matcher.matchField(
+    { kind: "text", tag: "input", type: "text", label: "How did you hear about us?" },
+    pass1,
+    { pageUrl: "https://jobs.lever.co/openai/123" }
+  );
+  assert.equal(diffHost.action, "suggest");
+  assert.equal(diffHost.value, "Greenhouse AI Newsletter");
+
+  const diffPath = Matcher.matchField(
+    { kind: "text", tag: "input", type: "text", label: "How did you hear about us?" },
+    pass1,
+    { pageUrl: "https://boards.greenhouse.io/stripe/jobs/123" }
+  );
+  assert.equal(diffPath.action, "suggest");
+
+  // Legacy-only entry always suggests even when no scoped entry exists
+  const legacyOnlyProf = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    custom_qa_cache: { "campus referral source": "Alumni mixer" }
+  }).profile;
+  const legacyHit = Matcher.matchField(
+    { kind: "text", tag: "input", type: "text", label: "Campus referral source" },
+    legacyOnlyProf,
+    { pageUrl: "https://boards.greenhouse.io/stripe/jobs/123" }
+  );
+  assert.equal(legacyHit.action, "suggest");
+  assert.equal(legacyHit.value, "Alumni mixer");
 });
