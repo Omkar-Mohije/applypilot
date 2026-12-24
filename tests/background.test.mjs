@@ -291,3 +291,38 @@ test("background SAVE_QA derives scopeKey from sender URL, ignores spoofed paylo
   assert.equal(clearRes.ok, true);
   assert.equal(harness.storage.profile, undefined);
 });
+
+test("background SET_ENABLED pauses extension, clears active run tokens, and rejects triggers while paused", async () => {
+  const harness = createBgHarness();
+  const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
+  const topSender = {
+    id: "ext-test-id",
+    tab: { id: 88, url: "https://boards.greenhouse.io/acme/jobs/1" },
+    frameId: 0,
+    origin: "https://boards.greenhouse.io",
+    url: "https://boards.greenhouse.io/acme/jobs/1"
+  };
+
+  // Web page cannot flip the master pause toggle
+  const webPause = await harness.call({ type: "SET_ENABLED", enabled: false }, topSender);
+  assert.equal(webPause.ok, false);
+
+  // Start a run, then pause -> active run token must be cleared and actions blocked
+  const started = await harness.call({ type: "START_AUTOFILL", tabId: 88, injectFirst: false }, topSender);
+  assert.equal(started.ok, true);
+  const runToken = harness.sentToTab.find((m) => m.tabId === 88 && m.msg.type === "RUN_AUTOFILL_FRAME").msg.runToken;
+
+  const paused = await harness.call({ type: "SET_ENABLED", enabled: false }, popupSender);
+  assert.equal(paused.ok, true);
+  assert.equal(harness.storage.enabled, false);
+
+  assert.equal((await harness.call({ type: "OPEN_HUD", tabId: 88 }, popupSender)).ok, false);
+  assert.equal((await harness.call({ type: "START_AUTOFILL", tabId: 88, injectFirst: false }, popupSender)).ok, false);
+  assert.equal((await harness.call({ type: "GET_RUN_PROFILE", runToken }, topSender)).ok, false);
+
+  // Re-enabling allows new runs, while the old pre-pause token remains revoked
+  const resumed = await harness.call({ type: "SET_ENABLED", enabled: true }, popupSender);
+  assert.equal(resumed.ok, true);
+  assert.equal((await harness.call({ type: "GET_RUN_PROFILE", runToken }, topSender)).ok, false);
+  assert.equal((await harness.call({ type: "START_AUTOFILL", tabId: 88, injectFirst: false }, popupSender)).ok, true);
+});

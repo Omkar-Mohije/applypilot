@@ -21,6 +21,62 @@ body {
   margin-bottom: 10px;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.power-switch {
+  position: relative;
+  display: inline-block;
+  width: 34px;
+  height: 18px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.power-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.power-slider {
+  position: absolute;
+  inset: 0;
+  background: #cbd5e1;
+  border-radius: 999px;
+  transition: background 0.15s ease;
+}
+
+.power-slider::before {
+  content: "";
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  left: 2px;
+  top: 2px;
+  background: #ffffff;
+  border-radius: 50%;
+  transition: transform 0.15s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
+}
+
+.power-switch input:checked + .power-slider {
+  background: #16a34a;
+}
+
+.power-switch input:checked + .power-slider::before {
+  transform: translateX(16px);
+}
+
+.card.paused .btn-primary,
+.card.paused .btn-small-primary {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 h1 { font-size: 15px; font-weight: 700; color: #0e4194; }
 .subtitle { font-size: 11px; color: #64748b; }
 

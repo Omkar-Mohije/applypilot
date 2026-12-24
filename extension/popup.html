@@ -12,7 +12,13 @@
         <h1>ApplyPilot</h1>
         <p class="subtitle">Gesture-Only · Local-First</p>
       </div>
-      <button id="btn-open-hud" class="btn-small-primary" title="Inject HUD into this tab only">Open HUD</button>
+      <div class="header-actions">
+        <label class="power-switch" title="Turn ApplyPilot On / Off">
+          <input type="checkbox" id="toggle-enabled" checked aria-label="Enable ApplyPilot" />
+          <span class="power-slider"></span>
+        </label>
+        <button id="btn-open-hud" class="btn-small-primary" title="Inject HUD into this tab only">Open HUD</button>
+      </div>
     </div>
 
     <div class="status-bar">

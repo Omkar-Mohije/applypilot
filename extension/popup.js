@@ -1,3 +1,7 @@
+const toggleEnabled = document.getElementById("toggle-enabled");
+const btnOpenHud = document.getElementById("btn-open-hud");
+const btnAutofill = document.getElementById("btn-autofill");
+const cardEl = document.querySelector(".card");
 const statusDot = document.getElementById("status-dot");
 const statusText = document.getElementById("status-text");
 const resumeSelect = document.getElementById("resume-select");
@@ -179,8 +183,17 @@ async function refreshPermissionsUi(tab) {
   permActions.style.display = extraOrigins.length > 0 ? "block" : "none";
 }
 
+function applyEnabledUi(isEnabled) {
+  if (toggleEnabled) toggleEnabled.checked = isEnabled;
+  if (cardEl) cardEl.classList.toggle("paused", !isEnabled);
+  if (btnOpenHud) btnOpenHud.disabled = !isEnabled;
+  if (btnAutofill) btnAutofill.disabled = !isEnabled;
+}
+
 async function refreshState() {
-  const data = await chrome.storage.local.get(["resumeChoice", "skipFilled", "profile", "bridgeUrl", "bridgeToken"]);
+  const data = await chrome.storage.local.get(["enabled", "resumeChoice", "skipFilled", "profile", "bridgeUrl", "bridgeToken"]);
+  const isEnabled = data.enabled !== false;
+  applyEnabledUi(isEnabled);
   resumeSelect.value = data.resumeChoice || "primary";
   toggleSkipFilled.checked = data.skipFilled !== undefined ? Boolean(data.skipFilled) : true;
   bridgeUrlInput.value = data.bridgeUrl || "http://127.0.0.1:8765";
@@ -194,17 +207,19 @@ async function refreshState() {
   if (data.profile?.personal) {
     profileSummary.textContent = data.profile.personal.full_name || data.profile.personal.email || "Loaded";
     if (onboardingTip) onboardingTip.style.display = "none";
-    setStatus(true, "Ready (Click Autofill or Open HUD)");
+    if (isEnabled) setStatus(true, "Ready (Click Autofill or Open HUD)");
+    else setStatus(false, "Paused — toggle On to use ApplyPilot");
   } else {
     profileSummary.textContent = "Not loaded";
     if (onboardingTip) onboardingTip.style.display = "block";
-    setStatus(false, "Load a profile.json to begin");
+    if (isEnabled) setStatus(false, "Load a profile.json to begin");
+    else setStatus(false, "Paused — toggle On to use ApplyPilot");
   }
 
   await refreshDocsMeta();
   await refreshMigrationUi();
 
-  if (data.bridgeToken) {
+  if (isEnabled && data.bridgeToken) {
     chrome.runtime.sendMessage({ type: "BRIDGE_HEALTH" }, (res) => {
       if (res?.online) setStatus(true, "Ready · Local Bridge Connected");
       else if (res && res.reason === "bad_token") setStatus(false, "Ready · Bridge token rejected");
@@ -212,6 +227,23 @@ async function refreshState() {
     });
   }
 }
+
+toggleEnabled?.addEventListener("change", () => {
+  const enabled = toggleEnabled.checked;
+  applyEnabledUi(enabled);
+  chrome.runtime.sendMessage({ type: "SET_ENABLED", enabled }, async (res) => {
+    if (!res?.ok) {
+      applyEnabledUi(!enabled);
+      setStatus(false, res?.error || "Could not update extension state");
+      return;
+    }
+    if (!enabled) {
+      setStatus(false, "Paused — toggle On to use ApplyPilot");
+    } else {
+      await refreshState();
+    }
+  });
+});
 
 resumeSelect.addEventListener("change", () => {
   chrome.storage.local.set({ resumeChoice: resumeSelect.value });
@@ -251,6 +283,7 @@ btnRevokePerms.addEventListener("click", async () => {
 });
 
 document.getElementById("btn-open-hud").addEventListener("click", async () => {
+  if (!toggleEnabled?.checked) { setStatus(false, "Paused — toggle On to use ApplyPilot"); return; }
   const tab = await getActiveHttpTab();
   if (!tab) { setStatus(false, "Open an http/https form page first."); return; }
   chrome.runtime.sendMessage({ type: "OPEN_HUD", tabId: tab.id }, (res) => {
@@ -259,6 +292,7 @@ document.getElementById("btn-open-hud").addEventListener("click", async () => {
 });
 
 document.getElementById("btn-autofill").addEventListener("click", async () => {
+  if (!toggleEnabled?.checked) { setStatus(false, "Paused — toggle On to use ApplyPilot"); return; }
   const { profile } = await chrome.storage.local.get("profile");
   if (!profile) {
     setStatus(false, "Load a profile.json first.");

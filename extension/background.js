@@ -183,13 +183,28 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
 });
 
+async function isExtensionEnabled() {
+  const { enabled } = await chrome.storage.local.get("enabled");
+  return enabled !== false;
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
 
   (async () => {
     try {
+      if (msg.type === "SET_ENABLED") {
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
+        const enabled = Boolean(msg.enabled);
+        await chrome.storage.local.set({ enabled });
+        if (!enabled) activeRunTokens.clear();
+        sendResponse({ ok: true, enabled });
+        return;
+      }
+
       if (msg.type === "OPEN_HUD") {
         if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
+        if (!(await isExtensionEnabled())) { sendResponse({ ok: false, error: "ApplyPilot is paused" }); return; }
         const tabId = msg.tabId;
         if (!tabId) { sendResponse({ ok: false, error: "No active tab" }); return; }
         await injectScripts(tabId, false);
@@ -242,6 +257,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, error: "Only top-frame HUD or extension popup can start autofill" });
           return;
         }
+        if (!(await isExtensionEnabled())) { sendResponse({ ok: false, error: "ApplyPilot is paused" }); return; }
         const tabId = isExtensionPageSender(sender) ? msg.tabId : sender.tab.id;
         if (!tabId) { sendResponse({ ok: false, error: "No active tab" }); return; }
         if (msg.injectFirst) {
@@ -255,6 +271,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "GET_RUN_PROFILE") {
+        if (!(await isExtensionEnabled())) { sendResponse({ ok: false, error: "ApplyPilot is paused" }); return; }
         const tabId = sender?.tab?.id;
         if (!isAuthorizedFrame(sender) || !getValidRunEntry(tabId, msg.runToken, false)) {
           sendResponse({ ok: false, error: "Unauthorized frame or expired gesture token" });
@@ -458,6 +475,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "SAVE_QA") {
+        if (!(await isExtensionEnabled())) { sendResponse({ ok: false, error: "ApplyPilot is paused" }); return; }
         const tabId = sender?.tab?.id;
         if (!sender?.tab || !isAuthorizedFrame(sender)) {
           sendResponse({ ok: false, error: "Unauthorized caller or frame" });
