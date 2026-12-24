@@ -326,3 +326,60 @@ test("background SET_ENABLED pauses extension, clears active run tokens, and rej
   assert.equal((await harness.call({ type: "GET_RUN_PROFILE", runToken }, topSender)).ok, false);
   assert.equal((await harness.call({ type: "START_AUTOFILL", tabId: 88, injectFirst: false }, popupSender)).ok, true);
 });
+
+test("background SET_BRIDGE_ENABLED blocks bridge health, sync, and doc fetches even when token is saved", async () => {
+  const harness = createBgHarness();
+  const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
+  const topSender = {
+    id: "ext-test-id",
+    tab: { id: 91, url: "https://boards.greenhouse.io/acme/jobs/2" },
+    frameId: 0,
+    origin: "https://boards.greenhouse.io",
+    url: "https://boards.greenhouse.io/acme/jobs/2"
+  };
+
+  harness.storage.bridgeUrl = "http://127.0.0.1:8765";
+  harness.storage.bridgeToken = "saved-secret-token";
+  const fetchedUrls = [];
+  harness.setFetch(async (url) => {
+    fetchedUrls.push(String(url));
+    return { ok: true, status: 200, json: async () => ({ personal: { full_name: "Synced User" } }) };
+  });
+
+  // Web page cannot flip the bridge toggle
+  const webAttempt = await harness.call({ type: "SET_BRIDGE_ENABLED", enabled: false }, topSender);
+  assert.equal(webAttempt.ok, false);
+
+  // Turning bridge off keeps token but blocks BRIDGE_HEALTH, SYNC_BRIDGE_PROFILE, and FETCH_DOC bridge calls
+  const offRes = await harness.call({ type: "SET_BRIDGE_ENABLED", enabled: false }, popupSender);
+  assert.equal(offRes.ok, true);
+  assert.equal(harness.storage.bridgeToken, "saved-secret-token");
+
+  const healthOff = await harness.call({ type: "BRIDGE_HEALTH" }, popupSender);
+  assert.equal(healthOff.online, false);
+  assert.equal(healthOff.reason, "disabled");
+
+  const syncOff = await harness.call({ type: "SYNC_BRIDGE_PROFILE" }, popupSender);
+  assert.equal(syncOff.ok, false);
+  assert.match(syncOff.error, /turned off/i);
+
+  await harness.call({ type: "START_AUTOFILL", tabId: 91, injectFirst: false }, topSender);
+  const runToken = harness.sentToTab.find((m) => m.tabId === 91 && m.msg.type === "RUN_AUTOFILL_FRAME").msg.runToken;
+  const docOff = await harness.call({ type: "FETCH_DOC", docKey: "resume_primary", runToken }, topSender);
+  assert.equal(docOff.ok, false);
+  assert.equal(
+    fetchedUrls.some((u) => u.startsWith("http://127.0.0.1:8765")),
+    false,
+    "Bridge fetch must not be called while bridge is disabled"
+  );
+
+  // Re-enabling restores bridge calls using the preserved token
+  const onRes = await harness.call({ type: "SET_BRIDGE_ENABLED", enabled: true }, popupSender);
+  assert.equal(onRes.ok, true);
+  const syncOn = await harness.call({ type: "SYNC_BRIDGE_PROFILE" }, popupSender);
+  assert.equal(syncOn.ok, true);
+  assert.deepEqual(
+    fetchedUrls.filter((u) => u.startsWith("http://127.0.0.1:8765")),
+    ["http://127.0.0.1:8765/profile"]
+  );
+});

@@ -82,23 +82,27 @@ function isAuthorizedFrame(sender) {
 }
 
 async function getBridgeConfig() {
-  const { bridgeUrl, bridgeToken } = await chrome.storage.local.get(["bridgeUrl", "bridgeToken"]);
+  const { bridgeEnabled, bridgeUrl, bridgeToken } = await chrome.storage.local.get(["bridgeEnabled", "bridgeUrl", "bridgeToken"]);
+  const token = (bridgeToken || "").trim();
+  const enabled = bridgeEnabled !== undefined ? Boolean(bridgeEnabled) : Boolean(token);
   const check = IAFPermissions.validateBridgeUrl(bridgeUrl);
   if (!check.ok) {
-    return { valid: false, error: check.error, url: "", token: "" };
+    return { enabled, valid: false, error: check.error, url: "", token };
   }
   return {
+    enabled,
     valid: true,
     url: check.url,
     originPattern: check.originPattern,
-    token: (bridgeToken || "").trim()
+    token
   };
 }
 
 async function bridgeFetch(path, options = {}, timeoutMs = 1500) {
   const cfg = await getBridgeConfig();
+  if (!cfg.enabled) throw new Error("Local bridge is turned off. Enable it under Local Bridge Settings.");
   if (!cfg.valid) throw new Error(cfg.error || "Invalid bridge URL");
-  if (!cfg.token) throw new Error("bridge_disabled");
+  if (!cfg.token) throw new Error("Bridge token not configured. Paste token from bridge/server.py.");
   const headers = new Headers(options.headers || {});
   headers.set("X-Bridge-Token", cfg.token);
   return fetch(`${cfg.url}${path}`, {
@@ -199,6 +203,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await chrome.storage.local.set({ enabled });
         if (!enabled) activeRunTokens.clear();
         sendResponse({ ok: true, enabled });
+        return;
+      }
+
+      if (msg.type === "SET_BRIDGE_ENABLED") {
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
+        const bridgeEnabled = Boolean(msg.enabled);
+        await chrome.storage.local.set({ bridgeEnabled });
+        sendResponse({ ok: true, enabled: bridgeEnabled });
         return;
       }
 
@@ -344,7 +356,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         // 2. Optional authenticated local bridge
         const cfg = await getBridgeConfig();
-        if (cfg.valid && cfg.token) {
+        if (cfg.enabled && cfg.valid && cfg.token) {
           try {
             const res = await bridgeFetch(`/document/${encodeURIComponent(docKey)}`, { method: "GET" }, 2000);
             if (res.ok) {
@@ -408,6 +420,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       if (msg.type === "BRIDGE_HEALTH") {
         const cfg = await getBridgeConfig();
+        if (!cfg.enabled) {
+          sendResponse({ online: false, authOk: false, reason: "disabled" });
+          return;
+        }
         if (!cfg.valid) {
           sendResponse({ online: false, authOk: false, reason: "invalid_url" });
           return;
@@ -442,6 +458,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       if (msg.type === "SYNC_BRIDGE_PROFILE") {
         if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
+        const cfg = await getBridgeConfig();
+        if (!cfg.enabled) {
+          sendResponse({ ok: false, error: "Local bridge is turned off. Enable it under Local Bridge Settings." });
+          return;
+        }
+        if (!cfg.valid) {
+          sendResponse({ ok: false, error: cfg.error || "Invalid bridge URL" });
+          return;
+        }
+        if (!cfg.token) {
+          sendResponse({ ok: false, error: "Bridge token not configured. Paste token from bridge/server.py." });
+          return;
+        }
         const result = await withProfileLock(async () => {
           const res = await bridgeFetch("/profile", { method: "GET" }, 1500);
           if (!res.ok) {
@@ -542,7 +571,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
           let syncedToDisk = false;
           const cfg = await getBridgeConfig();
-          if (cfg.valid && cfg.token) {
+          if (cfg.enabled && cfg.valid && cfg.token) {
             try {
               const res = await bridgeFetch(
                 "/qa-cache",
