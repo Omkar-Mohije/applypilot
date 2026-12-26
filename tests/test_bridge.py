@@ -21,35 +21,56 @@ profile_path.write_text(json.dumps({"personal": {"full_name": "Test User"}}), en
 token_path = tmp / "token"
 token_path.write_text("secret-token\n", encoding="utf-8")
 
-proc = subprocess.Popen(
-    [
+def start_bridge(ext_id=None):
+    cmd = [
         sys.executable,
         str(root / "bridge" / "server.py"),
         "--profile", str(profile_path),
         "--docs-dir", str(docs),
         "--token-file", str(token_path),
         "--port", "0",
-    ],
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    text=True,
-)
+    ]
+    if ext_id:
+        cmd.extend(["--extension-id", ext_id])
+    p = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.time() + 5.0
+    found_port = None
+    while time.time() < deadline:
+        if p.poll() is not None:
+            raise RuntimeError(f"Bridge exited early ({p.returncode}): {p.stderr.read()}")
+        line = p.stdout.readline()
+        m = re.search(r"http://127\.0\.0\.1:(\d+)", line or "")
+        if m:
+            found_port = int(m.group(1))
+            break
+    if not found_port:
+        p.terminate()
+        raise RuntimeError("Bridge did not print listening port in time")
+    return p, found_port
 
-# Parse actual ephemeral port from readiness line
-port = None
-deadline = time.time() + 5.0
-while time.time() < deadline:
-    if proc.poll() is not None:
-        raise RuntimeError(f"Bridge exited early ({proc.returncode}): {proc.stderr.read()}")
-    line = proc.stdout.readline()
-    m = re.search(r"http://127\.0\.0\.1:(\d+)", line or "")
-    if m:
-        port = int(m.group(1))
-        break
 
-if not port:
-    proc.terminate()
-    raise RuntimeError("Bridge did not print listening port in time")
+# 1. Verify unpinned bridge (no --extension-id) refuses token-authenticated endpoints with 403
+unpinned_proc, unpinned_port = start_bridge(ext_id=None)
+try:
+    conn = http.client.HTTPConnection("127.0.0.1", unpinned_port, timeout=2)
+    conn.request("GET", "/health", headers={"X-Bridge-Token": "secret-token", "Origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop"})
+    unpinned_resp = conn.getresponse()
+    unpinned_body = json.loads(unpinned_resp.read().decode("utf-8"))
+    conn.close()
+    assert unpinned_resp.status == 403, f"Expected 403 when extension_id unset, got {unpinned_resp.status}"
+    assert "extension_id" in unpinned_body.get("error", "")
+finally:
+    unpinned_proc.terminate()
+    unpinned_proc.wait(timeout=3)
+
+# 2. Pinned bridge test suite
+PINNED_EXT_ID = "abcdefghijklmnopabcdefghijklmnop"
+proc, port = start_bridge(ext_id=PINNED_EXT_ID)
 
 
 def call(path, method="GET", headers=None, body=None, host_header=None):
@@ -74,7 +95,8 @@ try:
     assert call("/health", headers=ok_hdr)[0] == 200
     assert call("/health", headers={"X-IAF-Token": "secret-token"})[0] == 200
     assert call("/health", headers={**ok_hdr, "Origin": "https://evil.example"})[0] == 403
-    assert call("/health", headers={**ok_hdr, "Origin": "chrome-extension://abc"})[0] == 200
+    assert call("/health", headers={**ok_hdr, "Origin": "chrome-extension://otherotherotherotherotherotherot"})[0] == 403
+    assert call("/health", headers={**ok_hdr, "Origin": f"chrome-extension://{PINNED_EXT_ID}"})[0] == 200
     assert call("/health", headers=ok_hdr, host_header="evil.example")[0] == 403
     assert call("/health", method="OPTIONS", headers=ok_hdr)[0] == 403
 

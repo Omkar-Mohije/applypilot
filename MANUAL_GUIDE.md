@@ -100,13 +100,13 @@ If you upgraded from an older version (`IAF_Documents_DB` / `iaf` database) and 
 
 ## 6. Optional Local Disk Bridge Setup
 
-If you prefer keeping `profile.json` and PDFs synced from a folder on disk:
+If you prefer keeping `profile.json` and PDFs synced from a folder on disk, copy ApplyPilot's ID from `chrome://extensions` and start the bridge pinned to it (requests return `403` until `--extension-id` is set):
 
 ```bash
-python3 bridge/server.py
+python3 bridge/server.py --extension-id <your_extension_id>
 ```
 
-Custom directories, port, and Chrome Extension ID pinning:
+Custom directories and port:
 
 ```bash
 python3 bridge/server.py \
@@ -116,8 +116,8 @@ python3 bridge/server.py \
   --extension-id <your_extension_id>
 ```
 
-1. Copy the generated bearer token printed on startup (saved with `0600` file permissions).
-2. In the popup, expand **Optional Local Bridge Settings**, paste the token, and click **Save Bridge Settings**.
+1. Copy the generated bearer token printed on startup (saved with `0600` file permissions on POSIX).
+2. In the popup, expand **Optional Local Bridge Settings**, toggle **Enable Local Bridge** on, paste the token, and click **Save Bridge Settings**.
 3. If you use a custom loopback port (not `8765`), approve Chrome's optional loopback permission prompt when saving.
 4. Click **Bridge** in the Active Profile row to pull your latest `profile.json` from disk.
 

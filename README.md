@@ -45,9 +45,27 @@
 ## Local-Storage Security Model
 
 - ApplyPilot is strictly local-first: it makes **no remote API calls**, uses **no LLMs or telemetry**, and never sends personal data off your device.
-- Profile JSON in `chrome.storage.local` and PDFs in IndexedDB are stored in your local Chromium/Chrome browser profile directory **without encryption at rest**; access control relies on your OS user account and Chrome profile isolation.
 - Do **not** store banking credentials, passwords, OTPs, tax IDs, or passport/government ID numbers in `profile.json` or Q&A entries.
-- When enabled, the optional disk bridge listens exclusively on `127.0.0.1`, validates `Host` (`127.0.0.1` / `localhost`) and `Origin` (`chrome-extension://...`), persists bearer tokens with `0600` permissions, and writes `profile.json` atomically (`fsync` + `os.replace`).
+- When enabled, the optional disk bridge listens exclusively on `127.0.0.1`, validates `Host` (`127.0.0.1` / `localhost`), refuses authenticated requests until `--extension-id <id>` (or `ALLOWED_EXTENSION_ID`) is configured, matches `Origin` strictly to `chrome-extension://<pinned_id>`, persists bearer tokens with `0600` permissions (on POSIX filesystems), and writes `profile.json` atomically (`fsync` + `os.replace`).
+
+### Data at rest
+
+All data persisted by ApplyPilot in **`chrome.storage.local` and IndexedDB is stored unencrypted on disk** inside your Chrome user profile directory; protection relies on your OS user account and Chrome profile isolation rather than application-layer encryption.
+
+Exact data stored in each location:
+- **`chrome.storage.local`:**
+  - `profile`: normalized profile JSON (`schema_version`, `personal`, `education`, `experience`, `test_scores`, `skills`, `work_authorization`, `preferences`, `demographics`, `document_labels`, and `custom_qa_cache` scoped as `<hostname>|<first path segment>` plus `__legacy__` entries).
+  - `enabled`: extension On/Off toggle boolean (defaults to `true`).
+  - `resumeChoice`: selected default resume slot (`"primary"` or `"secondary"`).
+  - `skipFilled`: boolean controlling whether already-populated fields are skipped.
+  - `bridgeEnabled`, `bridgeUrl`, `bridgeToken`: optional local bridge toggle, loopback URL, and bearer token.
+- **IndexedDB (`IAFDocumentsDB`, version `3`):**
+  - `docs_blob`: raw uploaded PDF file bytes (`<= 8 MB` each, keys limited to `resume_primary`, `resume_secondary`, `cover_letter`, `transcript`).
+  - `docs_meta`: filename, MIME type, byte size, SHA-256 hex hash, and timestamps per document slot.
+  - `docs_conflicts`: competing legacy PDF bytes and metadata retained until you resolve a migration conflict.
+  - `migration_state`: legacy `iaf` migration version, status, and diagnostic key lists.
+- **Optional disk bridge (`bridge/data/`, only if you run `bridge/server.py`):**
+  - `profile.json`, `.bridge_token` (POSIX mode `0600`), and any PDFs placed in `--docs-dir`.
 
 ---
 
@@ -104,13 +122,13 @@ See the complete starter template at [extension/bundled/profile.example.json](ex
 
 ## Optional Local Disk Bridge
 
-Run from the repository root:
+Copy ApplyPilot's extension ID from `chrome://extensions` and start the bridge pinned to that exact ID (authenticated endpoints return HTTP `403` until `--extension-id` or `ALLOWED_EXTENSION_ID` is set):
 
 ```bash
-python3 bridge/server.py
+python3 bridge/server.py --extension-id <your_extension_id>
 ```
 
-Custom data directory, ephemeral/custom port, and extension ID pinning:
+Custom data directory and port:
 
 ```bash
 python3 bridge/server.py \
@@ -120,7 +138,7 @@ python3 bridge/server.py \
   --extension-id <your_extension_id>
 ```
 
-- On startup, the bridge prints the listening URL and bearer token path. Paste the token into **Optional Local Bridge Settings** in the popup.
+- On startup, the bridge prints the listening URL and bearer token. In the popup, open **Optional Local Bridge Settings**, toggle **Enable Local Bridge** on, paste the token, and click **Save Bridge Settings**.
 - Non-default loopback ports (`http://127.0.0.1:<port>` / `http://localhost:<port>`) trigger an explicit Chrome optional host permission prompt (`http://127.0.0.1/*` or `http://localhost/*`) rather than requesting wildcard port permissions upfront. Remote/non-loopback URLs are rejected.
 
 ---

@@ -5,7 +5,8 @@ Security controls:
 - Binds strictly to 127.0.0.1; Host header must be 127.0.0.1/localhost (blocks DNS rebinding)
 - Sends NO CORS headers and rejects OPTIONS with 403
 - Requires X-Bridge-Token (or intentional legacy X-IAF-Token) header (constant-time compare)
-- Rejects unexpected Origin headers (only chrome-extension:// allowed, optionally pinned)
+- Requires --extension-id (or ALLOWED_EXTENSION_ID) pinning before serving authenticated endpoints
+- Rejects unexpected Origin headers (exact chrome-extension://<pinned_id> match only)
 - Enforces Content-Type: application/json on POST (blocks text/plain CSRF) + size limit
 - Strict docKey allowlist (no path traversal) + 8 MB cap + %PDF- signature validation
 - Blocks sensitive, identity, consent, demographic, legal, and work-authorization keys from /qa-cache
@@ -153,14 +154,14 @@ def make_handler(cfg):
                 self._send_json(403, {"error": "Invalid Host header"})
                 return False
 
+            if not cfg.extension_id:
+                self._send_json(403, {"error": "extension_id not configured; restart bridge with --extension-id <id>"})
+                return False
+
             origin = self.headers.get("Origin")
             if origin is not None:
                 origin = origin.strip()
-                if cfg.extension_id:
-                    ok = origin == f"chrome-extension://{cfg.extension_id}"
-                else:
-                    ok = origin.startswith("chrome-extension://")
-                if not ok:
+                if origin != f"chrome-extension://{cfg.extension_id}":
                     self._send_json(403, {"error": "Forbidden Origin"})
                     return False
 
@@ -322,9 +323,13 @@ def parse_args():
     ap.add_argument("--docs-dir", type=Path, default=DEFAULT_DATA_DIR, help="Directory with profile.json and <doc_key>.pdf")
     ap.add_argument("--port", type=int, default=int(os.environ.get("BRIDGE_PORT", "8765")))
     ap.add_argument("--token-file", type=Path, default=None, help="Path to persist the bridge token")
-    ap.add_argument("--extension-id", default=os.environ.get("ALLOWED_EXTENSION_ID", "").strip(), help="Optionally pin Chrome extension ID")
+    ap.add_argument("--extension-id", default=os.environ.get("ALLOWED_EXTENSION_ID", "").strip().lower(), help="Pinned Chrome extension ID (required to serve API endpoints)")
     ap.add_argument("--verbose", action="store_true")
     cfg = ap.parse_args()
+
+    cfg.extension_id = cfg.extension_id.strip().lower()
+    if cfg.extension_id and not re.fullmatch(r"[a-z0-9-]+", cfg.extension_id):
+        ap.error("--extension-id must contain only lowercase alphanumeric characters or hyphens")
 
     cfg.docs_dir = cfg.docs_dir.expanduser().resolve()
     cfg.profile = (cfg.profile or (cfg.docs_dir / "profile.json")).expanduser().resolve()
@@ -347,6 +352,15 @@ def main() -> None:
     print(f"Profile path: {cfg.profile}", flush=True)
     print(f"Docs dir:     {cfg.docs_dir}", flush=True)
     print(f"Bridge token: {cfg.token}", flush=True)
+    if cfg.extension_id:
+        print(f"Pinned extension ID: {cfg.extension_id}", flush=True)
+    else:
+        print(
+            "WARNING: --extension-id is not configured. All authenticated endpoints will return HTTP 403.\n"
+            "Setup: open chrome://extensions, copy ApplyPilot's ID, and restart with:\n"
+            f"  python bridge/server.py --extension-id <your_extension_id> --port {actual_port}",
+            flush=True,
+        )
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
