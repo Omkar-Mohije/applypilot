@@ -93,7 +93,7 @@ try:
     assert call("/health")[0] == 401
     assert call("/health", headers={"X-Bridge-Token": "wrong"})[0] == 401
     assert call("/health", headers=ok_hdr)[0] == 200
-    assert call("/health", headers={"X-IAF-Token": "secret-token"})[0] == 200
+    assert call("/health", headers={"X-IAF-Token": "secret-token"})[0] == 401
     assert call("/health", headers={**ok_hdr, "Origin": "https://evil.example"})[0] == 403
     assert call("/health", headers={**ok_hdr, "Origin": "chrome-extension://otherotherotherotherotherotherot"})[0] == 403
     assert call("/health", headers={**ok_hdr, "Origin": f"chrome-extension://{PINNED_EXT_ID}"})[0] == 200
@@ -135,11 +135,17 @@ try:
         payload = json.dumps({"question": bad_q, "answer": "Test"}).encode("utf-8")
         assert post(payload)[0] == 422, f"Expected 422 for {bad_q}"
 
-    assert post(b'{"question":"How did you hear?","answer":"Friend"}')[0] == 200
+    # Unscoped POST /qa-cache must be rejected with 400
+    assert post(b'{"question":"How did you hear?","answer":"Friend"}')[0] == 400
+    assert post(b'{"scopeKey":"","question":"How did you hear?","answer":"Friend"}')[0] == 400
 
-    # Concurrent Q&A writes must not corrupt profile.json or lose updates
+    # Concurrent scoped Q&A writes must not corrupt profile.json or lose updates
     def write_q(idx):
-        payload = json.dumps({"question": f"Open question {idx}", "answer": f"Answer {idx}"}).encode("utf-8")
+        payload = json.dumps({
+            "scopeKey": "boards.greenhouse.io|embed:acme",
+            "question": f"Open question {idx}",
+            "answer": f"Answer {idx}"
+        }).encode("utf-8")
         return post(payload)[0]
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
@@ -147,9 +153,9 @@ try:
     assert all(s == 200 for s in statuses)
 
     saved = json.loads(profile_path.read_text(encoding="utf-8"))
-    assert saved["custom_qa_cache"]["how did you hear"] == "Friend"
+    assert "how did you hear" not in saved["custom_qa_cache"]
     for i in range(12):
-        assert saved["custom_qa_cache"][f"open question {i}"] == f"Answer {i}"
+        assert saved["custom_qa_cache"]["boards.greenhouse.io|embed:acme"][f"open question {i}"]["answer"] == f"Answer {i}"
 
     # Scoped Q&A writes & invalid scopeKey rejection
     assert post(json.dumps({"scopeKey": "__legacy__", "question": "Open q", "answer": "Val"}).encode("utf-8"))[0] == 422

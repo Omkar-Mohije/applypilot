@@ -4,7 +4,7 @@
 Security controls:
 - Binds strictly to 127.0.0.1; Host header must be 127.0.0.1/localhost (blocks DNS rebinding)
 - Sends NO CORS headers and rejects OPTIONS with 403
-- Requires X-Bridge-Token (or intentional legacy X-IAF-Token) header (constant-time compare)
+- Requires X-Bridge-Token header (constant-time compare)
 - Requires --extension-id (or ALLOWED_EXTENSION_ID) pinning before serving authenticated endpoints
 - Rejects unexpected Origin headers (exact chrome-extension://<pinned_id> match only)
 - Enforces Content-Type: application/json on POST (blocks text/plain CSRF) + size limit
@@ -165,7 +165,7 @@ def make_handler(cfg):
                     self._send_json(403, {"error": "Forbidden Origin"})
                     return False
 
-            token = (self.headers.get("X-Bridge-Token") or self.headers.get("X-IAF-Token") or "").strip()
+            token = (self.headers.get("X-Bridge-Token") or "").strip()
             if not token or not hmac.compare_digest(token.encode("utf-8"), cfg.token.encode("utf-8")):
                 self._send_json(401, {"error": "Unauthorized"})
                 return False
@@ -279,12 +279,13 @@ def make_handler(cfg):
                 return
 
             raw_scope = body.get("scopeKey")
-            scope_key = None
-            if raw_scope is not None:
-                scope_key = str(raw_scope).strip().lower()
-                if not re.fullmatch(r"[a-z0-9.-]+\|[a-z0-9._~%-]*(?::[a-z0-9._~%-]+)?", scope_key) or scope_key == "__legacy__":
-                    self._send_json(422, {"error": "Invalid scopeKey"})
-                    return
+            if not isinstance(raw_scope, str) or not raw_scope.strip():
+                self._send_json(400, {"error": "scopeKey is required"})
+                return
+            scope_key = raw_scope.strip().lower()
+            if not re.fullmatch(r"[a-z0-9.-]+\|[a-z0-9._~%-]*(?::[a-z0-9._~%-]+)?", scope_key) or scope_key == "__legacy__":
+                self._send_json(422, {"error": "Invalid scopeKey"})
+                return
 
             with PROFILE_LOCK:
                 if cfg.profile.is_file():
@@ -298,14 +299,11 @@ def make_handler(cfg):
                 cache = profile.get("custom_qa_cache")
                 if not isinstance(cache, dict):
                     cache = {}
-                if scope_key is not None:
-                    bucket = cache.get(scope_key)
-                    if not isinstance(bucket, dict):
-                        bucket = {}
-                    bucket[question] = {"answer": answer, "savedAt": int(time.time() * 1000)}
-                    cache[scope_key] = bucket
-                else:
-                    cache[question] = answer
+                bucket = cache.get(scope_key)
+                if not isinstance(bucket, dict):
+                    bucket = {}
+                bucket[question] = {"answer": answer, "savedAt": int(time.time() * 1000)}
+                cache[scope_key] = bucket
                 profile["custom_qa_cache"] = cache
                 try:
                     atomic_write_json(cfg.profile, profile)
