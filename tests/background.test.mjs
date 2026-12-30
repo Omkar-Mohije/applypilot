@@ -182,10 +182,13 @@ test("background rejects unauthorized frames, expired/invalid runTokens, unrelat
   assert.equal(replaySave.ok, false);
   assert.equal(storage.profile.custom_qa_cache["company.example|apply"]["how did you hear about us"].answer, "University Board");
 
-  // 9. Remote bridgeUrl in storage is rejected by BRIDGE_HEALTH
+  // 9. Remote bridgeUrl in storage is rejected by BRIDGE_HEALTH (and content script cannot call BRIDGE_HEALTH)
   storage.bridgeUrl = "https://attacker.example";
   storage.bridgeToken = "tok";
-  const bridgeCheck = await call({ type: "BRIDGE_HEALTH" }, topSender);
+  const webBridgeCheck = await call({ type: "BRIDGE_HEALTH" }, topSender);
+  assert.equal(webBridgeCheck.ok, false);
+  const popupBridgeSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
+  const bridgeCheck = await call({ type: "BRIDGE_HEALTH" }, popupBridgeSender);
   assert.equal(bridgeCheck.online, false);
   assert.equal(bridgeCheck.reason, "invalid_url");
 
@@ -458,4 +461,92 @@ test("background SET_BRIDGE_ENABLED blocks bridge health, sync, and doc fetches 
     fetchedUrls.filter((u) => u.startsWith("http://127.0.0.1:8765")),
     ["http://127.0.0.1:8765/profile"]
   );
+});
+
+test("background popup-only state handlers reject sender.tab, spoofed URLs, and non-popup extension pages; pause blocks SAVE_QA", async () => {
+  const harness = createBgHarness();
+  const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
+  const tabWithExtUrl = {
+    id: "ext-test-id",
+    tab: { id: 50, url: "https://boards.greenhouse.io/acme/jobs/1" },
+    frameId: 0,
+    origin: "https://boards.greenhouse.io",
+    url: "chrome-extension://ext-test-id/popup.html"
+  };
+  const contentSender = {
+    id: "ext-test-id",
+    tab: { id: 50, url: "https://boards.greenhouse.io/acme/jobs/1" },
+    frameId: 0,
+    origin: "https://boards.greenhouse.io",
+    url: "https://boards.greenhouse.io/acme/jobs/1"
+  };
+  const nonExtNoTab = {
+    id: "ext-test-id",
+    url: "https://boards.greenhouse.io/acme/jobs/1"
+  };
+  const otherExtPage = {
+    id: "ext-test-id",
+    url: "chrome-extension://ext-test-id/other.html"
+  };
+  const noUrlSender = { id: "ext-test-id" };
+
+  const popupOnlyMessages = [
+    { type: "SET_ENABLED", enabled: false },
+    { type: "SET_BRIDGE_ENABLED", enabled: true },
+    { type: "OPEN_HUD", tabId: 50 },
+    { type: "DETECT_TAB_ATS", tabId: 50 },
+    { type: "BRIDGE_HEALTH" },
+    { type: "IMPORT_PROFILE", rawProfile: { personal: { full_name: "Mallory" } } },
+    { type: "SYNC_BRIDGE_PROFILE" },
+    { type: "CLEAR_ALL_DATA" }
+  ];
+
+  for (const msg of popupOnlyMessages) {
+    for (const badSender of [tabWithExtUrl, contentSender, nonExtNoTab, otherExtPage, noUrlSender]) {
+      const res = await harness.call(msg, badSender);
+      assert.equal(res.ok, false, `Expected ${msg.type} to reject sender ${JSON.stringify(badSender)}`);
+    }
+  }
+
+  // CLEAR_HIGHLIGHTS rejects non-extension sender without tab, other extension pages, and sub-frames
+  assert.equal((await harness.call({ type: "CLEAR_HIGHLIGHTS", tabId: 50 }, nonExtNoTab)).ok, false);
+  assert.equal((await harness.call({ type: "CLEAR_HIGHLIGHTS", tabId: 50 }, otherExtPage)).ok, false);
+  assert.equal((await harness.call({ type: "CLEAR_HIGHLIGHTS", tabId: 50 }, { ...contentSender, frameId: 2 })).ok, false);
+  assert.equal((await harness.call({ type: "CLEAR_HIGHLIGHTS", tabId: 50 }, popupSender)).ok, true);
+
+  // Confirm turning extension OFF revokes active run tokens and blocks SAVE_QA
+  await harness.call({ type: "START_AUTOFILL", tabId: 50, injectFirst: false }, contentSender);
+  const runToken = harness.sentToTab.find((m) => m.tabId === 50 && m.msg.type === "RUN_AUTOFILL_FRAME").msg.runToken;
+  await harness.call({
+    type: "REGISTER_UNANSWERED",
+    runToken,
+    frameToken: "ft-50",
+    items: [{ elId: "q-1", question: "how did you hear about us" }]
+  }, contentSender);
+
+  assert.equal((await harness.call({ type: "SET_ENABLED", enabled: false }, popupSender)).ok, true);
+
+  const saveWhileOff = await harness.call({
+    type: "SAVE_QA",
+    runToken,
+    frameToken: "ft-50",
+    elId: "q-1",
+    question: "how did you hear about us",
+    answer: "Should Be Blocked"
+  }, contentSender);
+  assert.equal(saveWhileOff.ok, false);
+  assert.equal(harness.storage.profile.custom_qa_cache["boards.greenhouse.io|acme"], undefined);
+
+  // Even after re-enabling, the pre-pause token remains revoked so SAVE_QA still fails
+  assert.equal((await harness.call({ type: "SET_ENABLED", enabled: true }, popupSender)).ok, true);
+  const saveWithRevokedToken = await harness.call({
+    type: "SAVE_QA",
+    runToken,
+    frameToken: "ft-50",
+    elId: "q-1",
+    question: "how did you hear about us",
+    answer: "Still Blocked"
+  }, contentSender);
+  assert.equal(saveWithRevokedToken.ok, false);
+  assert.equal(harness.storage.profile.custom_qa_cache["boards.greenhouse.io|acme"], undefined);
 });

@@ -54,12 +54,15 @@ function getValidRunEntry(tabId, token, allowQaWindow = false) {
 }
 
 function isExtensionPageSender(sender) {
-  const extPrefix = chrome.runtime.getURL("");
-  return (
-    sender?.id === chrome.runtime.id &&
-    typeof sender.url === "string" &&
-    sender.url.startsWith(extPrefix)
-  );
+  if (!sender || sender.tab) return false;
+  if (sender.id !== chrome.runtime.id || typeof sender.url !== "string") return false;
+  try {
+    const u = new URL(sender.url);
+    const popup = new URL(chrome.runtime.getURL("popup.html"));
+    return u.origin === popup.origin && u.pathname === popup.pathname;
+  } catch (_e) {
+    return false;
+  }
 }
 
 function isAuthorizedFrame(sender) {
@@ -304,6 +307,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "REGISTER_UNANSWERED") {
+        if (!(await isExtensionEnabled())) { sendResponse({ ok: false, error: "ApplyPilot is paused" }); return; }
         const tabId = sender?.tab?.id;
         const entry = getValidRunEntry(tabId, msg.runToken, false);
         if (!isAuthorizedFrame(sender) || !entry) {
@@ -336,6 +340,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "FETCH_DOC") {
+        if (!(await isExtensionEnabled())) { sendResponse({ ok: false, error: "ApplyPilot is paused" }); return; }
         const tabId = sender?.tab?.id;
         if (!isAuthorizedFrame(sender) || !getValidRunEntry(tabId, msg.runToken, false)) {
           sendResponse({ ok: false, error: "Unauthorized frame or expired gesture token" });
@@ -398,7 +403,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       if (msg.type === "APPLY_QA_IN_FRAME" || msg.type === "FOCUS_FIELD") {
         const tabId = sender?.tab?.id;
-        if (!tabId || sender.frameId !== 0) { sendResponse({ ok: false }); return; }
+        if (!tabId || sender.frameId !== 0 || !isAuthorizedFrame(sender)) { sendResponse({ ok: false }); return; }
         const entry = activeRunTokens.get(tabId);
         const fToken = msg.frameToken || msg.payload?.frameToken;
         const reg = fToken && entry ? entry.frameRegistrations.get(fToken) : null;
@@ -409,8 +414,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "CLEAR_HIGHLIGHTS") {
-        if (sender.tab && sender.frameId !== 0) { sendResponse({ ok: false }); return; }
-        const tabId = msg.tabId || sender?.tab?.id;
+        if (!isExtensionPageSender(sender) && (!sender?.tab || sender.frameId !== 0 || !isAuthorizedFrame(sender))) {
+          sendResponse({ ok: false, error: "Unauthorized caller" });
+          return;
+        }
+        const tabId = isExtensionPageSender(sender) ? msg.tabId : sender.tab.id;
         if (tabId) {
           await chrome.tabs.sendMessage(tabId, { type: "CLEAR_HIGHLIGHTS" }).catch(() => {});
         }
@@ -419,6 +427,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === "BRIDGE_HEALTH") {
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, online: false, authOk: false, error: "Unauthorized caller" }); return; }
         const cfg = await getBridgeConfig();
         if (!cfg.enabled) {
           sendResponse({ online: false, authOk: false, reason: "disabled" });
