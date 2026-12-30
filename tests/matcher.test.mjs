@@ -680,3 +680,32 @@ test("computeScopeKey isolates embed URLs by identifying query param and ignores
   );
   assert.equal(otherHit.action, "suggest", "Learned answer from for=acme must not auto-fill for=otherco");
 });
+
+test("profile validation warns when personal.country and personal.country_code disagree", () => {
+  const agree = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    personal: { ...exampleRaw.personal, country: "India", country_code: "IN" }
+  });
+  assert.equal(agree.warnings.some((w) => /country_code/i.test(w)), false);
+
+  const disagree = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    personal: { ...exampleRaw.personal, country: "India", country_code: "US" }
+  });
+  assert.ok(
+    disagree.warnings.some((w) => /personal\.country.*IN.*disagrees.*US/i.test(w)),
+    `Expected disagreement warning, got: ${JSON.stringify(disagree.warnings)}`
+  );
+
+  const onlyCountry = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    personal: { ...exampleRaw.personal, country: "Germany", country_code: "" }
+  });
+  assert.equal(onlyCountry.warnings.some((w) => /country_code/i.test(w)), false);
+
+  const onlyCode = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    personal: { ...exampleRaw.personal, country: "", country_code: "CH" }
+  });
+  assert.equal(onlyCode.warnings.some((w) => /country_code/i.test(w)), false);
+});

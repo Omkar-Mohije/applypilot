@@ -352,6 +352,14 @@
       warnings.push("personal.email and personal.full_name are missing");
     }
 
+    const countryIso = toIsoCountryCode(personal.country);
+    const countryCodeIso = toIsoCountryCode(personal.country_code);
+    if (countryIso && countryCodeIso && countryIso !== countryCodeIso) {
+      warnings.push(
+        `personal.country ("${personal.country}" -> ${countryIso}) disagrees with personal.country_code ("${personal.country_code}" -> ${countryCodeIso})`
+      );
+    }
+
     const education = [];
     if (Array.isArray(raw.education)) {
       raw.education.forEach((e) => {
