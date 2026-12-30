@@ -11,6 +11,12 @@ const rootDir = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const extDir = path.join(rootDir, "extension");
 const exampleProfilePath = path.join(extDir, "bundled", "profile.example.json");
 
+async function closeServer(srv) {
+  if (!srv) return;
+  if (typeof srv.closeAllConnections === "function") srv.closeAllConnections();
+  await new Promise((resolve) => srv.close(() => resolve()));
+}
+
 const FORM_HTML = `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="UTF-8"><title>ApplyPilot E2E Form</title></head>
@@ -378,8 +384,8 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
     await formPage.close();
   } finally {
     if (context) await context.close();
-    formServer.close();
-    unpermittedServer.close();
+    await closeServer(formServer);
+    await closeServer(unpermittedServer);
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }
@@ -622,8 +628,8 @@ test("Real Chromium E2E: ATS adapters (Greenhouse/Ashby/Workday controls) and cr
     await embedPage.close();
   } finally {
     if (context) await context.close();
-    blockedServer.close();
-    try { dualServer.close(); } catch (_e) {}
+    await closeServer(blockedServer);
+    await closeServer(dualServer);
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }
@@ -695,7 +701,17 @@ test("Real Chromium E2E: Learned answers popup viewer displays learned entry, de
     await formPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 5000 });
     await formPage.type("#hear", "Department Seminar");
     await formPage.press("#hear", "Tab");
-    await formPage.waitForTimeout(300);
+    await sw.evaluate(async () => {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const { profile } = await chrome.storage.local.get("profile");
+        if (profile?.custom_qa_cache?.["127.0.0.1|qa-fixture.html"]?.["how did you hear about us"]?.answer === "Department Seminar") {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error("Timed out waiting for trusted answer to be cached");
+    });
 
     // Confirm popup shows the learned answer under its scope and delete it
     await popup.bringToFront();
@@ -735,7 +751,7 @@ test("Real Chromium E2E: Learned answers popup viewer displays learned entry, de
     await popup.close();
   } finally {
     if (context) await context.close();
-    server.close();
+    await closeServer(server);
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }
@@ -830,7 +846,7 @@ test("Real Chromium E2E: #toggle-enabled pauses autofill and #toggle-bridge-enab
     await popup.close();
   } finally {
     if (context) await context.close();
-    server.close();
+    await closeServer(server);
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }
