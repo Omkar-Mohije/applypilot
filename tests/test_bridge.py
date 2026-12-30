@@ -169,6 +169,34 @@ try:
     assert st_bad == 500
     assert str(tmp) not in body_bad.decode("utf-8", errors="ignore")
 
+    # Test Windows token ACL helper: real call on Windows + simulated failure warning
+    import contextlib
+    import io
+    import unittest.mock as mock
+    sys.path.insert(0, str(root / "bridge"))
+    import server as bridge_server
+    acl_token_path = tmp / "acl_token_test"
+    bridge_server.load_or_create_token(acl_token_path)
+    assert acl_token_path.is_file() and acl_token_path.read_text(encoding="utf-8").strip()
+
+    with mock.patch.object(bridge_server.os, "name", "nt"), \
+         mock.patch.object(bridge_server.subprocess, "run") as mock_run:
+        mock_run.side_effect = [
+            subprocess.CompletedProcess(["whoami"], 0, stdout="TESTHOST\\alice\n", stderr=""),
+            subprocess.CompletedProcess(["icacls"], 1, stdout="", stderr="Access is denied"),
+        ]
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            ok = bridge_server.restrict_windows_token_acl(acl_token_path)
+        assert ok is False
+        assert "WARNING" in err_buf.getvalue()
+        assert "NOT restricted" in err_buf.getvalue() or "Failed to restrict Windows ACL" in err_buf.getvalue()
+        icacls_call = mock_run.call_args_list[1][0][0]
+        assert icacls_call[0] == "icacls"
+        assert "/inheritance:r" in icacls_call
+        assert "/grant:r" in icacls_call
+        assert "TESTHOST\\alice:(F)" in icacls_call
+
     print("Bridge integration tests passed")
 finally:
     proc.terminate()

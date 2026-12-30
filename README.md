@@ -65,7 +65,7 @@ Exact data stored in each location:
   - `docs_conflicts`: competing legacy PDF bytes and metadata retained until you resolve a migration conflict.
   - `migration_state`: legacy `iaf` migration version, status, and diagnostic key lists.
 - **Optional disk bridge (`bridge/data/`, only if you run `bridge/server.py`):**
-  - `profile.json`, `.bridge_token` (POSIX mode `0600`), and any PDFs placed in `--docs-dir`.
+  - `profile.json`, `.bridge_token` (POSIX mode `0600`; on Windows, `os.open(..., 0o600)` does not restrict ACLs, so `bridge/server.py` attempts `icacls` to remove inherited ACLs and grant full control only to the current user — if `icacls` fails, it prints a warning to stderr and the file is **not** claimed to be ACL-protected), and any PDFs placed in `--docs-dir`.
 
 ---
 

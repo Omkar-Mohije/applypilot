@@ -19,6 +19,8 @@ import json
 import os
 import re
 import secrets
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -76,6 +78,56 @@ def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]+", " ", (text or "").lower())).strip()
 
 
+def restrict_windows_token_acl(path: Path) -> bool:
+    """Best-effort Windows ACL hardening via icacls. Never claims protection if it fails."""
+    if os.name != "nt":
+        return True
+    principal = ""
+    try:
+        who = subprocess.run(["whoami"], capture_output=True, text=True, check=False, timeout=5)
+        if who.returncode == 0 and who.stdout.strip():
+            principal = who.stdout.strip()
+    except Exception:
+        principal = ""
+    if not principal:
+        user = (os.environ.get("USERNAME") or "").strip()
+        domain = (os.environ.get("USERDOMAIN") or "").strip()
+        principal = f"{domain}\\{user}" if domain and user else user
+    if not principal:
+        print(
+            f"WARNING: Could not determine current Windows user; token file ACL at {path} was NOT restricted.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
+    try:
+        res = subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{principal}:(F)"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or "").strip()
+            print(
+                f"WARNING: Failed to restrict Windows ACL on token file ({path}); "
+                f"file permissions may be readable by other local accounts. Details: {detail or f'exit {res.returncode}'}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+        return True
+    except Exception as exc:
+        print(
+            f"WARNING: Failed to restrict Windows ACL on token file ({path}); "
+            f"file permissions may be readable by other local accounts. Details: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
+
+
 def load_or_create_token(path: Path) -> str:
     if path.is_file():
         existing = path.read_text(encoding="utf-8").strip()
@@ -87,6 +139,8 @@ def load_or_create_token(path: Path) -> str:
     fd = os.open(path, flags, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(token + "\n")
+    if os.name == "nt":
+        restrict_windows_token_acl(path)
     return token
 
 
