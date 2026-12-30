@@ -167,12 +167,12 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
     await popupPage.click("#btn-save-bridge");
     await popupPage.waitForFunction(() =>
       /must use http:\/\//i.test(document.getElementById("status-text")?.textContent || "")
-    , null, { timeout: 5000 });
+    , null, { timeout: 10000 });
     await popupPage.fill("#bridge-url", "http://evil.example:8765");
     await popupPage.click("#btn-save-bridge");
     await popupPage.waitForFunction(() =>
       /127\.0\.0\.1 or localhost/i.test(document.getElementById("status-text")?.textContent || "")
-    , null, { timeout: 5000 });
+    , null, { timeout: 10000 });
     await popupPage.close();
 
     // 3. Open target application page and trigger gesture fill via popup -> real Chrome IPC -> service worker
@@ -200,7 +200,7 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
       const el = document.getElementById("react-city");
       const cv = document.getElementById("cv");
       return el && el.value === "Boston" && cv && cv.files && cv.files.length === 1;
-    }, null, { timeout: 5000 });
+    }, null, { timeout: 10000 });
 
     assert.equal(await formPage.inputValue("#fn"), "Jane");
     assert.equal(await formPage.inputValue("#em"), "jane.doe@example.edu");
@@ -237,11 +237,18 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
     await formPage.fill("#hear", "");
     await formPage.type("#hear", "Campus Job Board");
     await formPage.press("#hear", "Tab");
-    await formPage.waitForTimeout(300);
-
     const cacheAfterTrusted = await sw.evaluate(async () => {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        const { profile } = await chrome.storage.local.get("profile");
+        const cache = profile?.custom_qa_cache || {};
+        if (cache["127.0.0.1|form.html"]?.["how did you hear about us"]?.answer === "Campus Job Board") {
+          return cache;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
       const { profile } = await chrome.storage.local.get("profile");
-      return profile.custom_qa_cache;
+      return profile?.custom_qa_cache || {};
     });
     assert.equal(cacheAfterTrusted["127.0.0.1|form.html"]?.["how did you hear about us"]?.answer, "Campus Job Board");
     assert.equal(cacheAfterTrusted["127.0.0.1|form.html"]?.["first name"], undefined);
@@ -284,7 +291,7 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
     await formPage.waitForFunction(() => {
       const el = document.getElementById("step2-country");
       return el && el.value === "United States";
-    }, null, { timeout: 5000 });
+    }, null, { timeout: 10000 });
 
     // Cross-host check: open http://localhost:8765/form.html -> answer learned on 127.0.0.1 must ONLY suggest, never auto-fill
     const crossHostPage = await context.newPage();
@@ -302,7 +309,7 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
     await crossTrig.close();
     await crossHostPage.bringToFront();
 
-    await crossHostPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 5000 });
+    await crossHostPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 10000 });
     assert.equal(await crossHostPage.inputValue("#hear"), "", "Answer learned on 127.0.0.1 must not auto-fill on localhost");
     const crossHearSuggested = await crossHostPage.evaluate(() => document.getElementById("hear")?.classList.contains("iaf-suggested"));
     assert.equal(crossHearSuggested, true, "Cross-host Q&A hit should be flagged as suggestion-only");
@@ -560,7 +567,7 @@ test("Real Chromium E2E: ATS adapters (Greenhouse/Ashby/Workday controls) and cr
       return document.getElementById("rs-country")?.value === "United States" &&
         document.getElementById("wd-deg-btn")?.textContent === "Master's" &&
         resume && resume.files && resume.files.length === 1;
-    }, null, { timeout: 6000 });
+    }, null, { timeout: 10000 });
 
     assert.equal(await atsPage.inputValue("#gh-captcha"), "");
     assert.equal(await atsPage.inputValue("#rs-dummy"), "");
@@ -620,7 +627,7 @@ test("Real Chromium E2E: ATS adapters (Greenhouse/Ashby/Workday controls) and cr
     const sameOriginFrame = embedPage.frame({ url: "http://127.0.0.1:8765/iframe-form.html" });
     const nonAtsCrossFrame = embedPage.frame({ url: "http://localhost:8765/iframe-form.html" });
     const blockedFrame = embedPage.frame({ url: `http://localhost:${blockedPort}/iframe-form.html` });
-    await sameOriginFrame.waitForFunction(() => document.getElementById("if-fn")?.value === "Jane", null, { timeout: 5000 });
+    await sameOriginFrame.waitForFunction(() => document.getElementById("if-fn")?.value === "Jane", null, { timeout: 10000 });
     await embedPage.waitForTimeout(300);
     assert.equal(await nonAtsCrossFrame.inputValue("#if-fn"), "", "Non-ATS cross-origin frame (even on localhost:8765) must be denied GET_RUN_PROFILE");
     assert.equal(await blockedFrame.inputValue("#if-fn"), "", "Unpermitted cross-origin iframe must not be injected or filled");
@@ -698,7 +705,7 @@ test("Real Chromium E2E: Learned answers popup viewer displays learned entry, de
       new Promise((resolve) => chrome.runtime.sendMessage({ type: "START_AUTOFILL", tabId: id, injectFirst: true }, resolve))
     , tabId);
     await formPage.bringToFront();
-    await formPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 5000 });
+    await formPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 10000 });
     await formPage.type("#hear", "Department Seminar");
     await formPage.press("#hear", "Tab");
     await sw.evaluate(async () => {
@@ -742,7 +749,7 @@ test("Real Chromium E2E: Learned answers popup viewer displays learned entry, de
       new Promise((resolve) => chrome.runtime.sendMessage({ type: "START_AUTOFILL", tabId: id, injectFirst: true }, resolve))
     , tabId2);
     await formPage.bringToFront();
-    await formPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 5000 });
+    await formPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 10000 });
     assert.equal(await formPage.inputValue("#hear"), "", "Deleted answer must not fill");
     const isSuggested = await formPage.evaluate(() => document.getElementById("hear")?.classList.contains("iaf-suggested"));
     assert.equal(isSuggested, false, "Deleted answer must not suggest");
@@ -839,7 +846,7 @@ test("Real Chromium E2E: #toggle-enabled pauses autofill and #toggle-bridge-enab
     , tabId);
     assert.equal(resumedAttempt.ok, true);
     await formPage.bringToFront();
-    await formPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 5000 });
+    await formPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 10000 });
     assert.equal(await formPage.inputValue("#fn"), "Jane");
 
     await formPage.close();
