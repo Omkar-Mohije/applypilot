@@ -6,3 +6,4 @@ __pycache__/
 *.pyc
 .DS_Store
 REVIEW_PACKET.md
+dist/
