@@ -229,6 +229,7 @@ test("background DETECT_TAB_ATS uses frame 0 only, guards oversized PDF/non-obje
 
   const topSender = { id: "ext-test-id", tab: { id: 42, url: "https://company.example/apply" }, frameId: 0, origin: "https://company.example" };
   const startRes = await harness.call({ type: "START_AUTOFILL", tabId: 42, injectFirst: false }, topSender);
+  assert.equal(startRes.ok, true);
   const runToken = harness.sentToTab.find((m) => m.msg.type === "RUN_AUTOFILL_FRAME").msg.runToken;
   const docRes = await harness.call({ type: "FETCH_DOC", docKey: "resume_primary", runToken }, topSender);
   assert.equal(docRes.ok, false);

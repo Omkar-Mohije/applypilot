@@ -298,7 +298,7 @@
       throw new Error("Profile JSON must be an object.");
     }
 
-    let schemaVersion = CURRENT_SCHEMA_VERSION;
+    let schemaVersion;
     if (raw.schema_version === undefined || raw.schema_version === null) {
       schemaVersion = CURRENT_SCHEMA_VERSION;
     } else if (!Number.isInteger(raw.schema_version) || raw.schema_version < 1) {

@@ -15,12 +15,18 @@ jobs:
           node-version: "20"
       - name: Install dependencies from lockfile
         run: npm ci
+      - name: Lint JavaScript with ESLint
+        run: npm run lint
       - name: Run unit, IndexedDB migration, background, and JSDOM tests
         run: npm test
-      - name: Verify Python bridge syntax and HTTP integration tests
+      - name: Lint Python with Ruff and verify bridge integration tests
         run: |
+          python3 -m pip install --quiet ruff
+          python3 -m ruff check bridge/ tests/test_bridge.py
           python3 -m py_compile bridge/server.py
           python3 tests/test_bridge.py
+      - name: Verify release packager output
+        run: npm run package
       - name: Install Playwright Chromium and run real-browser E2E tests
         run: |
           npx playwright install chromium

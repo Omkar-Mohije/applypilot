@@ -76,7 +76,7 @@ function isExtensionPageSender(sender) {
 
 function isAuthorizedFrame(sender) {
   if (!sender || !sender.tab || !sender.tab.url) return false;
-  let topOrigin = "";
+  let topOrigin;
   try {
     topOrigin = new URL(sender.tab.url).origin;
   } catch (_e) {
@@ -268,6 +268,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 if (el.shadowRoot) walk(el.shadowRoot);
               });
             };
+            // eslint-disable-next-line no-undef
             walk(document);
             return Array.from(origins);
           }

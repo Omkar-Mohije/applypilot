@@ -839,7 +839,7 @@
       return;
     }
 
-    let val = "";
+    let val;
     if (tag === "select") {
       const opt = el.options[el.selectedIndex];
       val = el.value && opt ? cleanText(opt.textContent) : "";

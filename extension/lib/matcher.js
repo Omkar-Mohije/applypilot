@@ -228,8 +228,8 @@
     const raw = (rawDate || "").toString().trim();
     if (!raw || raw.toUpperCase() === "TODO") return "";
 
-    let year = "";
-    let month = "";
+    let year;
+    let month;
     let day = "01";
     let m;
 
