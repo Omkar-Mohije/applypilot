@@ -123,14 +123,71 @@
 
   const LEGACY_QA_SCOPE = "__legacy__";
   const DISALLOWED_OBJ_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+  const SAFE_SCOPE_TOKEN_RE = /^[a-z0-9._~%-]+$/i;
 
-  // Pattern table for generic embed/portal path prefixes where a query parameter identifies the tenant.
-  // Never include job IDs (e.g. gh_jid, job_id) or tokens.
+  // All ATS base domains mirrored from permissions.js (verified 1:1 by unit test).
+  // Any ATS host not matching a CONFIRMED single-employer rule below is fail-safe suggest-only.
+  const KNOWN_ATS_DOMAINS = [
+    "greenhouse.io", "lever.co", "ashbyhq.com", "workable.com",
+    "myworkdayjobs.com", "myworkdaysite.com", "smartrecruiters.com",
+    "icims.com", "bamboohr.com", "jobvite.com", "taleo.net",
+    "successfactors.com", "successfactors.eu", "recruitee.com",
+    "breezy.hr", "teamtailor.com", "applytojob.com", "dayforcehcm.com",
+    "ultipro.com", "eightfold.ai", "phenompeople.com", "paylocity.com",
+    "comeet.com", "personio.de", "personio.com", "join.com", "pinpointhq.com"
+  ];
+  const KNOWN_ATS_HOST_RE = new RegExp(
+    `(^|\\.)(${KNOWN_ATS_DOMAINS.map((d) => d.replace(/\./g, "\\.")).join("|")})$`,
+    "i"
+  );
+
+  // Generic path segments that never uniquely identify an employer on their own.
+  const GENERIC_TENANT_SEGMENTS = new Set([
+    "", "embed", "jobs", "job", "api", "assets", "v1", "v2", "careers", "career",
+    "recruiting", "companies", "candidateportal", "apply", "en", "en-us", "global"
+  ]);
+
+  // Query-param tenant rules for generic entry points. Never include job IDs or tokens.
   const EMBED_SCOPE_PATTERNS = [
     { hostRe: /(^|\.)greenhouse\.io$/i, firstSegment: "embed", queryKey: "for" },
     { hostRe: /(^|\.)greenhouse\.io$/i, firstSegment: "jobs", queryKey: "for" },
     { hostRe: /(^|\.)ashbyhq\.com$/i, firstSegment: "embed", queryKey: "organization" },
-    { hostRe: /(^|\.)lever\.co$/i, firstSegment: "embed", queryKey: "company" }
+    { hostRe: /(^|\.)lever\.co$/i, firstSegment: "embed", queryKey: "company" },
+    { hostRe: /(^|\.)successfactors\.(?:com|eu)$/i, firstSegment: "career", queryKey: "company" }
+  ];
+
+  // Multi-segment path rules where a later segment uniquely identifies the employer.
+  const PATH_TENANT_PATTERNS = [
+    { hostRe: /(^|\.)myworkdaysite\.com$/i, firstSegment: "recruiting", tenantIndex: 1 },
+    { hostRe: /(^|\.)join\.com$/i, firstSegment: "companies", tenantIndex: 1 },
+    { hostRe: /(^|\.)dayforcehcm\.com$/i, firstSegment: "candidateportal", tenantIndex: 2 }
+  ];
+
+  // Confirmed single-employer ATS subdomain host patterns (must not be generic shared hosts).
+  const TENANT_SUBDOMAIN_HOST_RES = [
+    /^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com$/i,
+    /^(?!www\.|jobs\.|careers\.)[a-z0-9-]+\.icims\.com$/i,
+    /^(?!www\.|app\.)[a-z0-9-]+\.bamboohr\.com$/i,
+    /^(?!www\.)[a-z0-9-]+\.taleo\.net$/i,
+    /^(?!www\.|app\.)[a-z0-9-]+\.recruitee\.com$/i,
+    /^(?!www\.|app\.)[a-z0-9-]+\.breezy\.hr$/i,
+    /^(?!www\.|app\.)[a-z0-9-]+\.teamtailor\.com$/i,
+    /^(?!www\.|app\.)[a-z0-9-]+\.applytojob\.com$/i,
+    /^(?!www\.|app\.)[a-z0-9-]+\.eightfold\.ai$/i,
+    /^(?!www\.|app\.)[a-z0-9-]+\.personio\.(?:de|com)$/i,
+    /^(?!www\.|app\.)[a-z0-9-]+\.pinpointhq\.com$/i,
+    /^(?!www\.|apply\.|jobs\.)[a-z0-9-]+\.workable\.com$/i
+  ];
+
+  // Confirmed ATS hosts where first path segment (when non-generic) identifies the employer.
+  const FIRST_SEGMENT_TENANT_HOST_RES = [
+    /^(?:boards|job-boards)\.greenhouse\.io$/i,
+    /^jobs\.lever\.co$/i,
+    /^jobs\.ashbyhq\.com$/i,
+    /^apply\.workable\.com$/i,
+    /^(?:careers|jobs)\.smartrecruiters\.com$/i,
+    /^jobs\.jobvite\.com$/i,
+    /^recruiting\.ultipro\.com$/i
   ];
 
   function computeScopeKey(rawUrl) {
@@ -139,18 +196,66 @@
       const u = new URL(String(rawUrl));
       if (!["http:", "https:"].includes(u.protocol) || !u.hostname) return "";
       const host = u.hostname.toLowerCase();
-      const seg = (u.pathname.split("/").filter(Boolean)[0] || "").toLowerCase();
-      const rule = EMBED_SCOPE_PATTERNS.find((r) => r.firstSegment === seg && r.hostRe.test(host));
-      if (rule) {
-        const tenant = (u.searchParams.get(rule.queryKey) || "").trim().toLowerCase();
-        if (tenant && /^[a-z0-9._~%-]+$/i.test(tenant)) {
+      const parts = u.pathname.split("/").filter(Boolean);
+      const seg = (parts[0] || "").toLowerCase();
+
+      const queryRule = EMBED_SCOPE_PATTERNS.find((r) => r.firstSegment === seg && r.hostRe.test(host));
+      if (queryRule) {
+        const tenant = (u.searchParams.get(queryRule.queryKey) || "").trim().toLowerCase();
+        if (tenant && SAFE_SCOPE_TOKEN_RE.test(tenant)) {
           return `${host}|${seg}:${tenant}`;
         }
       }
+
+      const pathRule = PATH_TENANT_PATTERNS.find((r) => r.firstSegment === seg && r.hostRe.test(host));
+      if (pathRule) {
+        const tenant = (parts[pathRule.tenantIndex] || "").trim().toLowerCase();
+        if (tenant && SAFE_SCOPE_TOKEN_RE.test(tenant)) {
+          return `${host}|${seg}:${tenant}`;
+        }
+      }
+
       return `${host}|${seg}`;
     } catch (_e) {
       return "";
     }
+  }
+
+  function isScopeKeyAutoFillSafe(scopeKey) {
+    if (!isValidScopeKey(scopeKey) || scopeKey === LEGACY_QA_SCOPE) return false;
+    const pipeIdx = scopeKey.indexOf("|");
+    if (pipeIdx <= 0) return false;
+    const host = scopeKey.slice(0, pipeIdx).toLowerCase();
+    const rest = scopeKey.slice(pipeIdx + 1).toLowerCase();
+
+    // Non-ATS hosts keep standard host|firstSegment auto-fill behavior.
+    if (!KNOWN_ATS_HOST_RE.test(host)) return true;
+
+    const colonIdx = rest.indexOf(":");
+    const seg = colonIdx >= 0 ? rest.slice(0, colonIdx) : rest;
+    const tenant = colonIdx >= 0 ? rest.slice(colonIdx + 1) : "";
+
+    // Confirmed tenant-bearing query/multi-segment patterns (seg:tenant)
+    if (tenant && SAFE_SCOPE_TOKEN_RE.test(tenant)) {
+      if (EMBED_SCOPE_PATTERNS.some((r) => r.firstSegment === seg && r.hostRe.test(host))) return true;
+      if (PATH_TENANT_PATTERNS.some((r) => r.firstSegment === seg && r.hostRe.test(host))) return true;
+      return false;
+    }
+
+    // Confirmed dedicated tenant subdomain (e.g. acme.wd5.myworkdayjobs.com, acme.bamboohr.com)
+    if (TENANT_SUBDOMAIN_HOST_RES.some((re) => re.test(host))) return true;
+
+    // Confirmed path-segment-1 tenant (e.g. boards.greenhouse.io/acme, jobs.lever.co/openai)
+    if (
+      FIRST_SEGMENT_TENANT_HOST_RES.some((re) => re.test(host)) &&
+      seg &&
+      !GENERIC_TENANT_SEGMENTS.has(seg)
+    ) {
+      return true;
+    }
+
+    // Unknown, shared-path, or identifier-missing ATS scope -> fail safe (suggest-only)
+    return false;
   }
 
   function isValidScopeKey(key) {
@@ -554,12 +659,14 @@
     OTHER_PERSON_SECTION_RE,
     COUNTRY_CODE_MAP,
     LEGACY_QA_SCOPE,
+    KNOWN_ATS_DOMAINS,
     normalizeText,
     toIsoCountryCode,
     isSensitiveFieldText,
     isProtectedQaKey,
     isValidPdfBytes,
     computeScopeKey,
+    isScopeKeyAutoFillSafe,
     isValidScopeKey,
     sanitizeQaCache,
     countQaEntries,

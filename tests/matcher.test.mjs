@@ -709,3 +709,88 @@ test("profile validation warns when personal.country and personal.country_code d
   });
   assert.equal(onlyCode.warnings.some((w) => /country_code/i.test(w)), false);
 });
+
+test("fail-safe ATS scoping: domain parity, shared/ambiguous paths suggest-only, confirmed tenants auto-fill", () => {
+  // 1. KNOWN_ATS_DOMAINS in profile.js stays 1:1 with permissions.js ATS_DOMAINS
+  assert.deepEqual(
+    [...Profile.KNOWN_ATS_DOMAINS].sort(),
+    [...Permissions.ATS_DOMAINS].sort(),
+    "profile.js KNOWN_ATS_DOMAINS must match permissions.js ATS_DOMAINS"
+  );
+
+  // 2. Confirmed tenant-specific formats auto-fill on same scope
+  const confirmedCases = [
+    ["https://boards.greenhouse.io/acme/jobs/1", "https://boards.greenhouse.io/acme/jobs/2"],
+    ["https://boards.greenhouse.io/embed/job_app?for=acme&gh_jid=1", "https://boards.greenhouse.io/embed/job_app?for=acme&gh_jid=2"],
+    ["https://jobs.lever.co/openai/111", "https://jobs.lever.co/openai/222"],
+    ["https://jobs.ashbyhq.com/linear/aaa", "https://jobs.ashbyhq.com/linear/bbb"],
+    ["https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1", "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/2"],
+    ["https://wd1.myworkdaysite.com/recruiting/acme/SAB", "https://wd1.myworkdaysite.com/recruiting/acme/External"],
+    ["https://join.com/companies/acme/123", "https://join.com/companies/acme/456"],
+    ["https://jobs.dayforcehcm.com/CandidatePortal/en-US/acme/CANDIDATEPORTAL/jobs/1", "https://jobs.dayforcehcm.com/CandidatePortal/en-US/acme/CANDIDATEPORTAL/jobs/2"],
+    ["https://career4.successfactors.com/career?company=ACME&career_job_req_id=1", "https://career4.successfactors.com/career?company=ACME&career_job_req_id=2"],
+    ["https://career2.successfactors.eu/career?company=BETA", "https://career2.successfactors.eu/career?company=BETA&lang=en_US"],
+    ["https://acme.bamboohr.com/careers/12", "https://acme.bamboohr.com/careers/34"],
+    ["https://careers-acme.icims.com/jobs/1", "https://careers-acme.icims.com/jobs/2"],
+    ["https://company.example/careers/role-1", "https://company.example/careers/role-2"]
+  ];
+
+  for (const [url1, url2] of confirmedCases) {
+    const scope1 = Profile.computeScopeKey(url1);
+    const scope2 = Profile.computeScopeKey(url2);
+    assert.equal(scope1, scope2, `Expected matching scope for ${url1} and ${url2}`);
+    assert.equal(Profile.isScopeKeyAutoFillSafe(scope1), true, `Expected auto-fill safe scope for ${url1} (${scope1})`);
+    const prof = Profile.validateAndNormalizeProfile({
+      ...exampleRaw,
+      custom_qa_cache: { [scope1]: { "how did you hear about us": { answer: "Employee", savedAt: 1000 } } }
+    }).profile;
+    const hit = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "How did you hear about us?" }, prof, { pageUrl: url2 });
+    assert.equal(hit.action, "fill", `Expected fill for confirmed tenant ${url2}`);
+  }
+
+  // 3. Different employers on multi-segment/query shared-path ATS hosts NEVER auto-fill each other
+  const isolatedPairs = [
+    ["https://wd1.myworkdaysite.com/recruiting/acme/SAB", "https://wd1.myworkdaysite.com/recruiting/otherco/SAB"],
+    ["https://join.com/companies/acme/1", "https://join.com/companies/otherco/2"],
+    ["https://jobs.dayforcehcm.com/CandidatePortal/en-US/acme/CANDIDATEPORTAL/jobs/1", "https://jobs.dayforcehcm.com/CandidatePortal/en-US/otherco/CANDIDATEPORTAL/jobs/2"],
+    ["https://career4.successfactors.com/career?company=ACME", "https://career4.successfactors.com/career?company=OTHER"],
+    ["https://boards.greenhouse.io/embed/job_app?for=acme", "https://boards.greenhouse.io/embed/job_app?for=other"]
+  ];
+
+  for (const [urlA, urlB] of isolatedPairs) {
+    const scopeA = Profile.computeScopeKey(urlA);
+    const prof = Profile.validateAndNormalizeProfile({
+      ...exampleRaw,
+      custom_qa_cache: { [scopeA]: { "how did you hear about us": { answer: "Company A only", savedAt: 1000 } } }
+    }).profile;
+    const hitB = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "How did you hear about us?" }, prof, { pageUrl: urlB });
+    assert.equal(hitB.action, "suggest", `Different employer ${urlB} must never auto-fill answer from ${urlA}`);
+  }
+
+  // 4. Shared / unknown / identifier-missing ATS scopes (including already-stored entries) are strictly suggest-only
+  const ambiguousUrls = [
+    "https://boards.greenhouse.io/embed/job_app?gh_jid=111",
+    "https://jobs.lever.co/embed?token=xyz",
+    "https://jobs.ashbyhq.com/embed?jobId=42",
+    "https://recruiting.paylocity.com/Recruiting/Jobs/Details/12345",
+    "https://recruiting.paylocity.com/Recruiting/Jobs/Details/67890",
+    "https://join.com/jobs/12345",
+    "https://jobs.dayforcehcm.com/CandidatePortal/en-US",
+    "https://wd1.myworkdaysite.com/recruiting",
+    "https://career4.successfactors.com/career?career_job_req_id=999",
+    "https://www.comeet.com/jobs/acme/12.345/role/67.890",
+    "https://tenant.phenompeople.com/en/glob/jobs"
+  ];
+
+  for (const url of ambiguousUrls) {
+    const scope = Profile.computeScopeKey(url);
+    assert.equal(Profile.isScopeKeyAutoFillSafe(scope), false, `Expected suggest-only for ambiguous/unknown ${url} (${scope})`);
+    const storedProf = Profile.validateAndNormalizeProfile({
+      ...exampleRaw,
+      custom_qa_cache: { [scope]: { "how did you hear about us": { answer: "Stored Ambiguous Answer", savedAt: 1000 } } }
+    }).profile;
+    const hit = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "How did you hear about us?" }, storedProf, { pageUrl: url });
+    assert.equal(hit.action, "suggest", `Already-stored ambiguous scope ${scope} must only suggest, never fill`);
+    assert.equal(hit.value, "Stored Ambiguous Answer");
+  }
+});

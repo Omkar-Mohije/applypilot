@@ -10,6 +10,7 @@
     isSensitiveFieldText,
     isProtectedQaKey,
     computeScopeKey,
+    isScopeKeyAutoFillSafe,
     sanitizeQaCache,
     CONSENT_FIELD_RE,
     DEMOGRAPHIC_RE,
@@ -762,8 +763,9 @@
     if (normLabel && field.kind !== "checkbox" && !isProtectedQaKey(normLabel) && rawCache && typeof rawCache === "object") {
       const qaCache = sanitizeQaCache(rawCache);
       const currentScope = ctx.pageScope || (ctx.pageUrl ? computeScopeKey(ctx.pageUrl) : "");
+      const autoFillSafe = Boolean(currentScope) && isScopeKeyAutoFillSafe(currentScope);
 
-      if (currentScope && currentScope !== LEGACY_QA_SCOPE && Object.prototype.hasOwnProperty.call(qaCache, currentScope)) {
+      if (autoFillSafe && Object.prototype.hasOwnProperty.call(qaCache, currentScope)) {
         const sameBucket = qaCache[currentScope];
         if (sameBucket && Object.prototype.hasOwnProperty.call(sameBucket, normLabel)) {
           const cachedVal = validStr(sameBucket[normLabel]?.answer);
@@ -773,6 +775,14 @@
             }
             return { action: "suggest", value: cachedVal, source: "custom_qa_cache" };
           }
+        }
+      }
+
+      // Ambiguous same-scope entry (when auto-fill is unsafe) must only suggest, never fill
+      if (!autoFillSafe && currentScope && Object.prototype.hasOwnProperty.call(qaCache, currentScope)) {
+        const ambigVal = validStr(qaCache[currentScope]?.[normLabel]?.answer);
+        if (ambigVal) {
+          return { action: "suggest", value: ambigVal, source: "custom_qa_cache:ambiguous_scope" };
         }
       }
 

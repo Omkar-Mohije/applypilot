@@ -642,3 +642,19 @@ test("background GET_QA_CACHE, DELETE_QA_ENTRY, DELETE_QA_SCOPE are popup-only a
   assert.equal(delScope.totalEntries, 1);
   assert.equal(delScope.scopeCount, 1);
 });
+
+test("manifest.json exposes no popup page through web_accessible_resources", () => {
+  const manifest = JSON.parse(readExt("manifest.json"));
+  const war = manifest.web_accessible_resources;
+  if (war !== undefined) {
+    assert.ok(Array.isArray(war), "web_accessible_resources must be an array if present");
+    for (const entry of war) {
+      const resources = Array.isArray(entry?.resources) ? entry.resources : [];
+      for (const r of resources) {
+        assert.equal(/popup/i.test(String(r)), false, `manifest must not expose popup resource: ${r}`);
+      }
+    }
+  } else {
+    assert.equal(war, undefined);
+  }
+});
