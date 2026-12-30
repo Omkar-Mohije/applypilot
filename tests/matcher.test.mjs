@@ -843,11 +843,14 @@ test("Taleo Business Edition (tbe.taleo.net / <pod>.tbe.taleo.net) scopes by org
 test("routine consent checkbox classifier ticks only privacy/terms/accuracy and blocks declarations, opt-ins, and bundled labels", () => {
   const allowed = [
     "I acknowledge the Privacy Policy",
+    "I acknowledge Acme's Privacy Policy",
     "I agree to the data processing notice (GDPR)",
+    "I consent to the processing of my personal data for this application",
     "I accept the Terms and Conditions",
     "I agree to the Terms of Use",
     "I agree to the terms",
-    "I certify that the information I provided is true and accurate."
+    "I certify that the information I provided is true and accurate.",
+    "I acknowledge the Privacy Policy. I certify that the information I provided is true and accurate."
   ];
   for (const label of allowed) {
     const on = Matcher.matchField({ kind: "checkbox", tag: "input", type: "checkbox", label }, profile, { tickConsents: true });
@@ -860,6 +863,21 @@ test("routine consent checkbox classifier ticks only privacy/terms/accuracy and 
   }
 
   const blocked = [
+    // Prompt K: unknown bundled clauses & negation that blocklist-only matching previously ticked
+    "I agree to the Terms of Use and authorize a background investigation",
+    "I agree to the terms of service and authorize you to contact my current employer",
+    "I accept the privacy policy and agree to my data being shared with partner companies",
+    "I agree to the privacy policy and to receive communications about other jobs",
+    "I agree to the privacy policy and consent to AI-assisted evaluation of my application",
+    "I consent to the processing of my personal data to be considered for other roles",
+    "I consent to my personal data being retained for 2 years for future vacancies",
+    "I consent to the collection of biometric data under our privacy policy",
+    "I agree to the terms and conditions of the service bond",
+    "The details above are true and I am at least 18 years old",
+    "I do not agree to the processing of my personal data",
+    // Truncated labels must stay manual
+    "I agree to the Privacy Policy...",
+    "I accept the Terms and Conditions\u2026",
     // Marketing / newsletter / talent community
     "I agree to receive marketing emails",
     "Subscribe to our newsletter",
@@ -897,4 +915,49 @@ test("routine consent checkbox classifier ticks only privacy/terms/accuracy and 
     const res = Matcher.matchField({ kind: "checkbox", tag: "input", type: "checkbox", label }, profile, { tickConsents: true });
     assert.equal(res.action, "skip", `Expected skip for blocked/bundled checkbox: ${label}`);
   }
+
+  // Extra prose in helper text or ariaLabel must NOT be hidden from the fail-closed check
+  assert.equal(
+    Matcher.matchField(
+      {
+        kind: "checkbox",
+        tag: "input",
+        type: "checkbox",
+        label: "I agree to the Privacy Policy",
+        helper: "By checking this box we may also retain your details for future roles."
+      },
+      profile,
+      { tickConsents: true }
+    ).action,
+    "skip"
+  );
+  assert.equal(
+    Matcher.matchField(
+      {
+        kind: "checkbox",
+        tag: "input",
+        type: "checkbox",
+        label: "I agree to the Privacy Policy",
+        ariaLabel: "I agree to the Privacy Policy and consent to AI-assisted evaluation"
+      },
+      profile,
+      { tickConsents: true }
+    ).action,
+    "skip"
+  );
+  // Benign helper text ("Required") still allows routine consent
+  assert.equal(
+    Matcher.matchField(
+      {
+        kind: "checkbox",
+        tag: "input",
+        type: "checkbox",
+        label: "I agree to the Privacy Policy",
+        helper: "Required"
+      },
+      profile,
+      { tickConsents: true }
+    ).action,
+    "fill"
+  );
 });

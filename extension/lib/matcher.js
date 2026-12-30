@@ -28,26 +28,84 @@
   const JOB_LOC_RE = /\b(job|work|office|preferred|desired|relocat\w*|interview|host|receiving|target|employer|company|university)\b/;
   const EMPLOYER_RELATION_RE = /\b(previously|ever\s+worked|worked\s+(?:here|for|at|with)|employed\s+(?:here|by|at)|former\s+employee|current\s+employee|know\s+anyone|relative|family\s+member|referred\s+by|referral)\b/i;
 
-  // Routine consent checkbox classification: ONLY privacy/data-processing, terms acceptance,
-  // and "information provided is true/accurate". Any bundled blocked pattern keeps it manual.
-  const ALLOWED_ROUTINE_CONSENT_RE = /\b(?:privacy\s+(?:policy|notice|statement)|data\s+(?:processing|privacy|protection)|gdpr|personal\s+data|terms\s+(?:and|&)\s+conditions|terms\s+of\s+(?:use|service)|terms\s+and\s+privacy|(?:accept|agree\s+to)\s+(?:the\s+)?terms|(?:information|details|answers|statements?|application)\s+(?:i\s+(?:have\s+)?provided|submitted|above)\s+(?:is|are)\s+(?:true|accurate|complete|correct)|(?:true|accurate)\s+(?:and|&)\s+(?:complete|accurate|correct)|certify\s+that\s+(?:the|all|this)\s+(?:information|answers|details))\b/i;
+  // Routine consent checkbox classification (fail-closed): whole-label anchored templates only.
+  // Every clause must fit (a) privacy/terms, (b) personal data processing for this application,
+  // or (c) truth/accuracy of provided info. Any leftover word, negation, truncation, or hidden helper clause stays manual.
+  const CONSENT_OWNER_SLOT = "(?:the |our |(?:[a-z0-9][a-z0-9.&-]*(?: (?!and |or |not |no |my |your |with |for |under |by )[a-z0-9.&-]+){0,2}'s ))?";
+  const CONSENT_DOC_OBJ = `${CONSENT_OWNER_SLOT}(?:privacy (?:policy|notice|statement)|data (?:processing|privacy|protection) (?:policy|notice|statement)|terms(?: and conditions| of use| of service)?|terms and privacy(?: policy| notice)?)`;
+  const CONSENT_CLAUSE_A_RE = new RegExp(
+    `^(?:i (?:have read|have read and (?:agree to|accept|understand|acknowledge)|read and agree to|acknowledge|accept|agree to|consent to) )?${CONSENT_DOC_OBJ}(?: and ${CONSENT_DOC_OBJ})?(?: \\(gdpr\\)| gdpr)?$`
+  );
+  const CONSENT_CLAUSE_B_RE = new RegExp(
+    `^(?:i (?:acknowledge|agree to|consent to) )?(?:the )?(?:processing|collection and processing|storage and processing|use) of my personal data(?: (?:in accordance with|as described in|under|pursuant to) ${CONSENT_OWNER_SLOT}privacy (?:policy|notice|statement))?(?: (?:for|in connection with) (?:this|my) (?:job )?application(?: process)?)?(?: \\(gdpr\\)| gdpr)?$`
+  );
+  const CONSENT_CLAUSE_C_RE =
+    /^(?:i (?:certify|confirm|declare|attest|acknowledge) (?:that )?)?(?:the |all )?(?:information|details|answers|statements|application) (?:i (?:have )?provided |submitted |above )?(?:is|are) (?:true|accurate|complete|correct)(?:(?:,| and) (?:true|accurate|complete|correct))*(?: to the best of my knowledge(?: and belief)?)?$/;
+  const CONSENT_NEGATION_RE = /\b(?:do not|don'?t|cannot|can'?t|refuse|decline|withdraw|opt out|disagree|never|not agree|not consent|not accept|not true|not accurate)\b/i;
+
+  // Defense-in-depth blocklist kept as a second guard on top of the anchored templates.
   const BLOCKED_CONSENT_RE = new RegExp(
     [
       "\\b(?:marketing|newsletter|newsletters|promotional|promotions|talent\\s+community|talent\\s+network|talent\\s+pool|future\\s+opportunit(?:y|ies)|job\\s+alerts?|sms\\s+alerts?|text\\s+messages?|updates?\\s+(?:by|via)\\s+(?:email|sms|phone)|keep\\s+me\\s+(?:informed|updated)|send\\s+me\\s+(?:updates|emails|alerts)|contact\\s+me\\s+(?:about|for)\\s+(?:future|other)|opt[- ]?in|subscribe)\\b",
-      "\\b(?:background\\s+check|credit\\s+check|consumer\\s+report|reference\\s+check|drug\\s+(?:test|screen(?:ing)?)|medical\\s+exam|driving\\s+record)\\b",
-      "\\b(?:arbitrat(?:ion|e)|waiv(?:er|e)|jury\\s+trial|class\\s+action|indemnif(?:y|ication)|hold\\s+harmless|release\\s+(?:of\\s+)?liability|non[- ]?disclosure|nda|confidentiality\\s+agreement|ip\\s+assignment)\\b",
-      "\\b(?:criminal|conviction|convicted|felony|misdemeanor|offen[cs]e|arrest|non[- ]?compete|non[- ]?solicit(?:ation)?|restrictive\\s+covenant|relatives?|family\\s+members?|spouse|partner\\s+works|know\\s+anyone|prior\\s+employ(?:ment|ee)|previous(?:ly)?\\s+employ(?:ed|ment)|ever\\s+worked|previously\\s+worked|former\\s+employee|current\\s+employee|work\\s+authori[sz]ation|authori[sz]ed\\s+to\\s+work|eligible\\s+to\\s+work|right\\s+to\\s+work|visa|sponsorship|citizen(?:ship)?|permanent\\s+resident|green\\s+card|export\\s+control|sanctions?|debarred|conflict\\s+of\\s+interest)\\b",
+      "\\b(?:background\\s+(?:check|investigation)|credit\\s+check|consumer\\s+report|reference\\s+check|drug\\s+(?:test|screen(?:ing)?)|medical\\s+exam|driving\\s+record|biometric)\\b",
+      "\\b(?:arbitrat(?:ion|e)|waiv(?:er|e)|jury\\s+trial|class\\s+action|indemnif(?:y|ication)|hold\\s+harmless|release\\s+(?:of\\s+)?liability|non[- ]?disclosure|nda|confidentiality\\s+agreement|ip\\s+assignment|service\\s+bond)\\b",
+      "\\b(?:criminal|conviction|convicted|felony|misdemeanor|offen[cs]e|arrest|non[- ]?compete|non[- ]?solicit(?:ation)?|restrictive\\s+covenant|relatives?|family\\s+members?|spouse|partner\\s+works|know\\s+anyone|prior\\s+employ(?:ment|ee)|previous(?:ly)?\\s+employ(?:ed|ment)|ever\\s+worked|previously\\s+worked|former\\s+employee|current\\s+employee|work\\s+authori[sz]ation|authori[sz]ed\\s+to\\s+work|eligible\\s+to\\s+work|right\\s+to\\s+work|visa|sponsorship|citizen(?:ship)?|permanent\\s+resident|green\\s+card|export\\s+control|sanctions?|debarred|conflict\\s+of\\s+interest|ai[- ]assisted|partner\\s+companies|retained\\s+for)\\b",
       "\\b(?:gender|sex|race|ethnic(?:ity)?|veteran|disabilit(?:y|ies)|disabled|religion|caste|sexual\\s+orientation|marital\\s+status|pronouns?|indigenous|hispanic|latino|eeo|equal\\s+opportunity)\\b"
     ].join("|"),
     "i"
   );
 
+  function normalizeConsentClause(raw) {
+    return String(raw || "")
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/^\*+\s*/, "")
+      .replace(/\s*\(?\s*required\s*\)?\s*\*?\s*$/i, "")
+      .replace(/\s*[.*!]+$/, "")
+      .trim()
+      .toLowerCase();
+  }
+
   function isRoutineConsentLabel(text) {
-    const t = String(text || "").replace(/\s+/g, " ").trim();
-    if (!t || t.length < 5) return false;
-    // Blocked check runs FIRST so any bundled label stays manual.
-    if (BLOCKED_CONSENT_RE.test(t)) return false;
-    return ALLOWED_ROUTINE_CONSENT_RE.test(t);
+    const raw = String(text || "").replace(/\s+/g, " ").trim();
+    if (!raw || raw.length < 5 || raw.length > 260) return false;
+    if (/(?:\.\.\.|\u2026)\s*\*?\s*$/.test(raw)) return false;
+    if (CONSENT_NEGATION_RE.test(raw)) return false;
+    if (BLOCKED_CONSENT_RE.test(raw)) return false;
+
+    const norm = normalizeConsentClause(raw);
+    if (!norm) return false;
+
+    const matchesTemplate = (c) =>
+      CONSENT_CLAUSE_A_RE.test(c) ||
+      CONSENT_CLAUSE_B_RE.test(c) ||
+      CONSENT_CLAUSE_C_RE.test(c);
+
+    if (matchesTemplate(norm)) return true;
+
+    const clauses = norm
+      .split(/\s*;\s*|\.\s+/)
+      .map((c) => c.replace(/[.;]+$/, "").trim())
+      .filter(Boolean);
+    return clauses.length >= 2 && clauses.every(matchesTemplate);
+  }
+
+  function isBenignHelperText(helper) {
+    const h = normalizeConsentClause(helper);
+    return !h || h === "required" || h === "optional" || h === "please check this box";
+  }
+
+  function shouldAutoTickConsentCheckbox(field) {
+    const primary = String(field.label || field.ariaLabel || "").trim();
+    if (!primary || !isRoutineConsentLabel(primary)) return false;
+    if (field.ariaLabel && normalizeConsentClause(field.ariaLabel) !== normalizeConsentClause(primary)) {
+      if (!isRoutineConsentLabel(field.ariaLabel)) return false;
+    }
+    if (field.helper && !isBenignHelperText(field.helper)) {
+      if (!isRoutineConsentLabel(field.helper)) return false;
+    }
+    return true;
   }
 
   const MONTHS = {
@@ -481,13 +539,13 @@
     const sectionNorm = normalizeText(ctx.sectionHeading || field.sectionHeading || "");
     const hintsNorm = normalizeText(ctx.ancestorHints || field.ancestorHints || "");
 
-    // Guard 1: Checkboxes — only routine privacy/terms/accuracy consents when toggle is enabled.
-    // All marketing, checks, waivers, factual declarations, demographics, and bundled labels stay manual.
+    // Guard 1: Checkboxes — fail-closed routine privacy/terms/accuracy templates only when toggle is enabled.
+    // Any unknown/bundled clause, negation, truncation, or extra helper/ariaLabel clause stays manual.
     if (field.kind === "checkbox" || (field.type || "").toLowerCase() === "checkbox") {
-      const combined = [rawLabel, field.ariaLabel, field.helper].filter(Boolean).join(" ");
-      if (ctx.tickConsents === true && isRoutineConsentLabel(combined)) {
+      if (ctx.tickConsents === true && shouldAutoTickConsentCheckbox(field)) {
         return { action: "fill", value: true, source: "routine_consent" };
       }
+      const combined = [rawLabel, field.ariaLabel, field.helper].filter(Boolean).join(" ");
       const isConsent = CONSENT_FIELD_RE.test(combined);
       return { action: "skip", value: null, source: isConsent ? "consent_guard" : "checkbox_guard" };
     }
