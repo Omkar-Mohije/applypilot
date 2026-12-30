@@ -290,7 +290,9 @@
         box.className = "qa-item";
         const lbl = doc.createElement("div");
         lbl.className = "qa-label suggest";
-        lbl.textContent = `[Suggestion] ${item.label}`;
+        lbl.textContent = item.reason
+          ? `[Suggestion] ${item.label} — ${item.reason}`
+          : `[Suggestion] ${item.label}`;
         lbl.title = "Click to scroll to this field";
         lbl.addEventListener("click", (e) => {
           if (!e.isTrusted) return;

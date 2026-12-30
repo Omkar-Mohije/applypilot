@@ -611,7 +611,9 @@
 
         if (decision.action === "suggest" && decision.value) {
           markField(field, "iaf-suggested");
-          suggestions.push({ elId: field.elId, label, suggestedValue: decision.value });
+          const suggestion = { elId: field.elId, label, suggestedValue: decision.value };
+          if (decision.reason) suggestion.reason = decision.reason;
+          suggestions.push(suggestion);
           continue;
         }
 

@@ -191,6 +191,7 @@ test("country-specific work authorization handles Indian, international, missing
   }, multiProf);
   assert.equal(unclearAuth.action, "suggest");
   assert.equal(unclearAuth.value, "Yes");
+  assert.equal(unclearAuth.reason, "Based on profile country: IN");
 
   const unclearSpon = Matcher.matchField({
     kind: "radio_group", tag: "input", type: "radio",
@@ -198,6 +199,7 @@ test("country-specific work authorization handles Indian, international, missing
   }, multiProf);
   assert.equal(unclearSpon.action, "suggest");
   assert.equal(unclearSpon.value, "No");
+  assert.equal(unclearSpon.reason, "Based on profile country: IN");
 
   // Generic question when profile has neither home-country match nor default -> manual (none)
   const noHomeProf = Profile.validateAndNormalizeProfile({
@@ -258,6 +260,7 @@ test("country-specific work authorization handles Indian, international, missing
   }, legacyProf);
   assert.equal(legacyGeneric.action, "suggest");
   assert.equal(legacyGeneric.value, "Yes");
+  assert.match(legacyGeneric.reason, /default profile work authorization/i);
 });
 
 test("bridge URL validation and ATS permission helpers enforce least privilege", () => {

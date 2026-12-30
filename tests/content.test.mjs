@@ -303,3 +303,69 @@ test("expected salary is not auto-filled during a full Autofill Current Page run
   assert.equal(messages.some((m) => m.type === "SAVE_QA"), false);
   assert.equal(messages.some((m) => m.type === "REGISTER_UNANSWERED"), false);
 });
+
+test("HUD suggestion label shows which profile country a generic work-auth suggestion is based on", async () => {
+  const dom = new JSDOM(`<body><form>
+    <fieldset>
+      <legend>Are you legally authorized to work?</legend>
+      <label><input type="radio" name="wa" value="Yes" /> Yes</label>
+      <label><input type="radio" name="wa" value="No" /> No</label>
+    </fieldset>
+  </form></body>`, {
+    runScripts: "outside-only",
+    pretendToBeVisual: true,
+    url: "https://jobs.example.com/apply"
+  });
+  const w = dom.window;
+  w.__IAF_NO_LAYOUT__ = true;
+  w.CSS = { escape: (s) => String(s).replace(/([^\w-])/g, "\\$1") };
+
+  // Capture the closed shadow root inside test harness only so we can assert rendered HUD text
+  let capturedShadow = null;
+  const origAttach = w.HTMLElement.prototype.attachShadow;
+  w.HTMLElement.prototype.attachShadow = function (init) {
+    const sr = origAttach.call(this, init);
+    if (this.id === "iaf-hud-host") capturedShadow = sr;
+    return sr;
+  };
+
+  const inProf = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    personal: { ...exampleRaw.personal, country: "India", country_code: "IN" },
+    work_authorization: {
+      by_country: { IN: { authorized_to_work: true, requires_sponsorship: false } }
+    }
+  }).profile;
+
+  let listener = null;
+  w.chrome = {
+    runtime: {
+      id: "test-ext-id",
+      lastError: null,
+      sendMessage: (msg, cb) => {
+        if (msg.type === "GET_RUN_PROFILE") {
+          cb?.({ ok: true, profile: inProf, resumeChoice: "primary", skipFilled: true });
+          return;
+        }
+        cb?.({ ok: true });
+      },
+      onMessage: { addListener: (fn) => { listener = fn; } }
+    }
+  };
+
+  w.eval(readExt("lib/profile.js"));
+  w.eval(readExt("lib/permissions.js"));
+  w.eval(readExt("lib/ats_adapters.js"));
+  w.eval(readExt("lib/matcher.js"));
+  w.eval(readExt("lib/dom_context.js"));
+  w.eval(readExt("lib/hud.js"));
+  w.eval(readExt("content.js"));
+
+  await new Promise((res) => listener({ type: "PREPARE_RUN", runId: 1 }, {}, res));
+  await new Promise((res) => listener({ type: "RUN_AUTOFILL_FRAME", runId: 1, runToken: "tok-wa" }, {}, res));
+
+  assert.ok(capturedShadow, "HUD shadow root should be mounted");
+  const labelText = capturedShadow.querySelector(".qa-label.suggest")?.textContent || "";
+  assert.match(labelText, /Based on profile country: IN/);
+  assert.equal(w.document.querySelector('input[name="wa"]:checked'), null, "Generic work-auth must remain unchecked");
+});

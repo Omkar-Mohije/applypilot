@@ -719,11 +719,21 @@
       const homeEntry = homeIso && wa.by_country ? wa.by_country[homeIso] : null;
       const homeResolved = resolveWorkAuthAnswer(homeEntry, isSponsorshipQ, isWorkAuthQ, yesNoQ);
       if (homeResolved) {
-        return { action: "suggest", value: homeResolved.value, source: `work_authorization.suggest.${homeIso}.${homeResolved.key}` };
+        return {
+          action: "suggest",
+          value: homeResolved.value,
+          source: `work_authorization.suggest.${homeIso}.${homeResolved.key}`,
+          reason: `Based on profile country: ${homeIso}`
+        };
       }
       const defaultResolved = resolveWorkAuthAnswer(wa, isSponsorshipQ, isWorkAuthQ, yesNoQ);
       if (defaultResolved) {
-        return { action: "suggest", value: defaultResolved.value, source: `work_authorization.suggest.default.${defaultResolved.key}` };
+        return {
+          action: "suggest",
+          value: defaultResolved.value,
+          source: `work_authorization.suggest.default.${defaultResolved.key}`,
+          reason: "Based on default profile work authorization (no country named)"
+        };
       }
       return { action: "none", value: null, source: "work_auth_manual" };
     }
