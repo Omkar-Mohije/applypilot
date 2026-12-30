@@ -794,3 +794,66 @@ test("fail-safe ATS scoping: domain parity, shared/ambiguous paths suggest-only,
     assert.equal(hit.value, "Stored Ambiguous Answer");
   }
 });
+
+test("Taleo Business Edition (tbe.taleo.net / <pod>.tbe.taleo.net) scopes by org= and blocks shared/missing-org auto-fill", () => {
+  // 1. Two different org= values on tbe.taleo.net and <pod>.tbe.taleo.net must NOT share scope or auto-fill each other
+  const tbePairs = [
+    [
+      "http://tbe.taleo.net/NA8/ats/careers/requisition.jsp?org=LANGUAGEMATE&cws=1&rid=22",
+      "http://tbe.taleo.net/NA8/ats/careers/requisition.jsp?org=ANSYS&cws=1&rid=22"
+    ],
+    [
+      "https://chm.tbe.taleo.net/chm01/ats/careers/requisition.jsp?org=ACME&cws=1&rid=10",
+      "https://chm.tbe.taleo.net/chm01/ats/careers/requisition.jsp?org=OTHERCO&cws=2&rid=10"
+    ]
+  ];
+  for (const [urlA, urlB] of tbePairs) {
+    const scopeA = Profile.computeScopeKey(urlA);
+    const scopeB = Profile.computeScopeKey(urlB);
+    assert.notEqual(scopeA, scopeB, `Different org= on Taleo TBE must have distinct scopes: ${urlA} vs ${urlB}`);
+    const prof = Profile.validateAndNormalizeProfile({
+      ...exampleRaw,
+      custom_qa_cache: { [scopeA]: { "how did you hear about us": { answer: "Org A Board", savedAt: 1000 } } }
+    }).profile;
+    const hitB = Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "How did you hear about us?" }, prof, { pageUrl: urlB });
+    assert.equal(hitB.action, "suggest", `Org B (${urlB}) must NEVER auto-fill answer learned for Org A (${urlA})`);
+  }
+
+  // 2. Same org= with different cws=/rid= shares scope and auto-fills (never includes cws or rid in scopeKey)
+  const lm1 = Profile.computeScopeKey("http://tbe.taleo.net/NA8/ats/careers/requisition.jsp?org=LANGUAGEMATE&cws=1&rid=22");
+  const lm2 = Profile.computeScopeKey("http://tbe.taleo.net/NA8/ats/careers/requisition.jsp?org=languagemate&cws=4&rid=99");
+  assert.equal(lm1, lm2);
+  assert.equal(Profile.isScopeKeyAutoFillSafe(lm1), true);
+  assert.equal(/\b(?:cws|rid|22|99)\b/i.test(lm1), false, "cws/rid must never enter Taleo TBE scopeKey");
+
+  // 3. Missing org= on TBE host is suggest-only
+  const noOrgUrl = "http://tbe.taleo.net/NA8/ats/careers/requisition.jsp?cws=1&rid=22";
+  const noOrgScope = Profile.computeScopeKey(noOrgUrl);
+  assert.equal(Profile.isScopeKeyAutoFillSafe(noOrgScope), false, `Missing org= must be suggest-only (${noOrgScope})`);
+  const noOrgProf = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    custom_qa_cache: { [noOrgScope]: { "how did you hear about us": { answer: "Old Shared", savedAt: 1000 } } }
+  }).profile;
+  assert.equal(
+    Matcher.matchField({ kind: "text", tag: "input", type: "text", label: "How did you hear about us?" }, noOrgProf, { pageUrl: noOrgUrl }).action,
+    "suggest"
+  );
+
+  // 4. Already-stored entries under old shared TBE scopes (e.g. tbe.taleo.net|na8, chm.tbe.taleo.net|chm01) are suggest-only
+  for (const oldShared of ["tbe.taleo.net|na8", "chm.tbe.taleo.net|chm01"]) {
+    assert.equal(Profile.isScopeKeyAutoFillSafe(oldShared), false, `Old shared TBE scope ${oldShared} must be suggest-only`);
+  }
+
+  // 5. Shared product/portal subdomains on iCIMS/BambooHR/Eightfold/etc. are suggest-only
+  for (const sharedUrl of [
+    "https://portal.icims.com/jobs/123",
+    "https://connect.icims.com/jobs/123",
+    "https://careers.eightfold.ai/careers",
+    "https://jobs.workable.com/view/123",
+    "https://login.taleo.net/careersection/1",
+    "https://jobs.personio.de/job/123"
+  ]) {
+    const s = Profile.computeScopeKey(sharedUrl);
+    assert.equal(Profile.isScopeKeyAutoFillSafe(s), false, `Shared product host ${sharedUrl} (${s}) must be suggest-only`);
+  }
+});

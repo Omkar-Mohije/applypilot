@@ -163,20 +163,23 @@
     { hostRe: /(^|\.)dayforcehcm\.com$/i, firstSegment: "candidateportal", tenantIndex: 2 }
   ];
 
-  // Confirmed single-employer ATS subdomain host patterns (must not be generic shared hosts).
+  // Taleo Business Edition uses shared hosts (tbe.taleo.net, <pod>.tbe.taleo.net) with org= identifying the employer.
+  const TALEO_TBE_HOST_RE = /(?:^|\.)tbe\.taleo\.net$/i;
+
+  // Confirmed single-employer ATS subdomain host patterns (exclude shared product, portal, login, CDN, and TBE pod hosts).
   const TENANT_SUBDOMAIN_HOST_RES = [
-    /^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com$/i,
-    /^(?!www\.|jobs\.|careers\.)[a-z0-9-]+\.icims\.com$/i,
-    /^(?!www\.|app\.)[a-z0-9-]+\.bamboohr\.com$/i,
-    /^(?!www\.)[a-z0-9-]+\.taleo\.net$/i,
-    /^(?!www\.|app\.)[a-z0-9-]+\.recruitee\.com$/i,
-    /^(?!www\.|app\.)[a-z0-9-]+\.breezy\.hr$/i,
-    /^(?!www\.|app\.)[a-z0-9-]+\.teamtailor\.com$/i,
-    /^(?!www\.|app\.)[a-z0-9-]+\.applytojob\.com$/i,
-    /^(?!www\.|app\.)[a-z0-9-]+\.eightfold\.ai$/i,
-    /^(?!www\.|app\.)[a-z0-9-]+\.personio\.(?:de|com)$/i,
-    /^(?!www\.|app\.)[a-z0-9-]+\.pinpointhq\.com$/i,
-    /^(?!www\.|apply\.|jobs\.)[a-z0-9-]+\.workable\.com$/i
+    /^(?!www\.|app\.|login\.)[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com$/i,
+    /^(?!www\.|jobs\.|careers\.|portal\.|connect\.|app\.|login\.)[a-z0-9-]+\.icims\.com$/i,
+    /^(?!www\.|app\.|apply\.|jobs\.|careers\.|login\.|api\.)[a-z0-9-]+\.bamboohr\.com$/i,
+    /^(?!www\.|tbe\.|login\.|dispatcher\.|careers\.|jobs\.|apply\.|app\.|portal\.|connect\.)[a-z0-9-]+\.taleo\.net$/i,
+    /^(?!www\.|app\.|apply\.|jobs\.|careers\.|cdn\.|login\.|api\.)[a-z0-9-]+\.recruitee\.com$/i,
+    /^(?!www\.|app\.|apply\.|jobs\.|careers\.|login\.|api\.)[a-z0-9-]+\.breezy\.hr$/i,
+    /^(?!www\.|app\.|apply\.|jobs\.|careers\.|login\.|api\.)[a-z0-9-]+\.teamtailor\.com$/i,
+    /^(?!www\.|app\.|apply\.|jobs\.|careers\.|login\.|api\.)[a-z0-9-]+\.applytojob\.com$/i,
+    /^(?!www\.|app\.|apply\.|jobs\.|careers\.|login\.|api\.)[a-z0-9-]+\.eightfold\.ai$/i,
+    /^(?!www\.|app\.|apply\.|jobs\.|careers\.|login\.|api\.)[a-z0-9-]+\.personio\.(?:de|com)$/i,
+    /^(?!www\.|app\.|apply\.|jobs\.|careers\.|login\.|api\.)[a-z0-9-]+\.pinpointhq\.com$/i,
+    /^(?!www\.|apply\.|jobs\.|careers\.|app\.|login\.|api\.)[a-z0-9-]+\.workable\.com$/i
   ];
 
   // Confirmed ATS hosts where first path segment (when non-generic) identifies the employer.
@@ -198,6 +201,15 @@
       const host = u.hostname.toLowerCase();
       const parts = u.pathname.split("/").filter(Boolean);
       const seg = (parts[0] || "").toLowerCase();
+
+      // Taleo Business Edition: scope strictly by org= (never zone, cws, or rid).
+      if (TALEO_TBE_HOST_RE.test(host)) {
+        const org = (u.searchParams.get("org") || "").trim().toLowerCase();
+        if (org && SAFE_SCOPE_TOKEN_RE.test(org)) {
+          return `${host}|org:${org}`;
+        }
+        return `${host}|${seg}`;
+      }
 
       const queryRule = EMBED_SCOPE_PATTERNS.find((r) => r.firstSegment === seg && r.hostRe.test(host));
       if (queryRule) {
@@ -234,6 +246,11 @@
     const colonIdx = rest.indexOf(":");
     const seg = colonIdx >= 0 ? rest.slice(0, colonIdx) : rest;
     const tenant = colonIdx >= 0 ? rest.slice(colonIdx + 1) : "";
+
+    // Taleo Business Edition: allow auto-fill ONLY when scoped by org:<tenant>
+    if (TALEO_TBE_HOST_RE.test(host)) {
+      return seg === "org" && Boolean(tenant) && SAFE_SCOPE_TOKEN_RE.test(tenant);
+    }
 
     // Confirmed tenant-bearing query/multi-segment patterns (seg:tenant)
     if (tenant && SAFE_SCOPE_TOKEN_RE.test(tenant)) {
