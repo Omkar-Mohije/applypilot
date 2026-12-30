@@ -658,3 +658,68 @@ test("manifest.json exposes no popup page through web_accessible_resources", () 
     assert.equal(war, undefined);
   }
 });
+
+test("IMPORT_PROFILE round-trips exported custom_qa_cache without overwriting newer entries or widening scopes", async () => {
+  const harness = createBgHarness();
+  const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
+
+  // Seed existing storage with newer confirmed scope, older confirmed scope, __legacy__, and ambiguous scope
+  harness.storage.profile = {
+    ...exampleRaw,
+    custom_qa_cache: {
+      "__legacy__": {
+        "old referral": { answer: "Existing Legacy", savedAt: 0 }
+      },
+      "boards.greenhouse.io|embed": {
+        "how did you hear about us": { answer: "Ambiguous Existing", savedAt: 500 }
+      },
+      "boards.greenhouse.io|acme": {
+        "how did you hear about us": { answer: "Newer Local Answer", savedAt: 3000 },
+        "favorite team": { answer: "Older Local Answer", savedAt: 1000 }
+      },
+      "jobs.lever.co|openai": {
+        "referral source": { answer: "Only Local", savedAt: 1500 }
+      }
+    }
+  };
+
+  // Simulate popup Export JSON (validateAndNormalizeProfile -> JSON stringify/parse)
+  const Profile = (await import("node:module")).createRequire(import.meta.url)("../extension/lib/profile.js");
+  const exported = JSON.parse(JSON.stringify(Profile.validateAndNormalizeProfile(harness.storage.profile).profile));
+  assert.equal(exported.custom_qa_cache["__legacy__"]["old referral"].answer, "Existing Legacy");
+  assert.equal(exported.custom_qa_cache["boards.greenhouse.io|embed"]["how did you hear about us"].answer, "Ambiguous Existing");
+  assert.equal(exported.custom_qa_cache["boards.greenhouse.io|acme"]["how did you hear about us"].answer, "Newer Local Answer");
+
+  // Re-import a profile containing older answer for acme, newer answer for favorite team, plus another __legacy__ entry
+  const incoming = {
+    ...exported,
+    custom_qa_cache: {
+      "__legacy__": {
+        "imported legacy": { answer: "Imported Legacy", savedAt: 0 }
+      },
+      "boards.greenhouse.io|embed": {
+        "how did you hear about us": { answer: "Older Ambiguous Import", savedAt: 100 }
+      },
+      "boards.greenhouse.io|acme": {
+        "how did you hear about us": { answer: "Stale Import Answer", savedAt: 1000 },
+        "favorite team": { answer: "Newer Import Answer", savedAt: 4000 }
+      }
+    }
+  };
+
+  const importRes = await harness.call({ type: "IMPORT_PROFILE", rawProfile: incoming }, popupSender);
+  assert.equal(importRes.ok, true);
+  const merged = harness.storage.profile.custom_qa_cache;
+
+  // Newer local entry kept; newer imported entry applied; local-only scope preserved
+  assert.equal(merged["boards.greenhouse.io|acme"]["how did you hear about us"].answer, "Newer Local Answer");
+  assert.equal(merged["boards.greenhouse.io|acme"]["favorite team"].answer, "Newer Import Answer");
+  assert.equal(merged["jobs.lever.co|openai"]["referral source"].answer, "Only Local");
+
+  // __legacy__ and ambiguous scopes preserved without widening, and remain suggest-only
+  assert.equal(merged["__legacy__"]["old referral"].answer, "Existing Legacy");
+  assert.equal(merged["__legacy__"]["imported legacy"].answer, "Imported Legacy");
+  assert.equal(merged["boards.greenhouse.io|embed"]["how did you hear about us"].answer, "Ambiguous Existing");
+  assert.equal(Profile.isScopeKeyAutoFillSafe("__legacy__"), false);
+  assert.equal(Profile.isScopeKeyAutoFillSafe("boards.greenhouse.io|embed"), false);
+});

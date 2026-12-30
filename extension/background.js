@@ -467,7 +467,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (msg.type === "IMPORT_PROFILE") {
         if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
         const result = await withProfileLock(async () => {
+          const { profile: existing } = await chrome.storage.local.get("profile");
           const { profile, warnings } = IAFProfile.validateAndNormalizeProfile(msg.rawProfile);
+          if (existing?.custom_qa_cache) {
+            // Preserve existing newer entries and never drop or widen any existing scope
+            profile.custom_qa_cache = IAFProfile.mergeQaCaches(profile.custom_qa_cache, existing.custom_qa_cache);
+          }
           await chrome.storage.local.set({ profile });
           return { ok: true, profile, warnings };
         });
