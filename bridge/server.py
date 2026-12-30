@@ -167,9 +167,8 @@ def is_valid_pdf_bytes(blob: bytes) -> bool:
     if not blob.startswith(b"%PDF-"):
         return False
     head = blob[:2048]
-    if (re.search(rb"\b\d+\s+\d+\s+obj\b", head) or b"xref" in head) and b"%%EOF" not in blob[-1024:]:
-        return False
-    return True
+    has_pdf_structure = bool(re.search(rb"\b\d+\s+\d+\s+obj\b", head) or b"xref" in head)
+    return not (has_pdf_structure and b"%%EOF" not in blob[-1024:])
 
 
 def load_profile_dict(profile_path: Path) -> dict:
