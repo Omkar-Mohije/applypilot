@@ -83,6 +83,30 @@
     .diag-kind.failed { color: #7e22ce; }
     .diag-kind.skipped { color: #64748b; }
     .diag-kind.manual { color: #b91c1c; }
+    .consent-box {
+      display: none;
+      background: #f0fdf4;
+      color: #166534;
+      border: 1px solid #bbf7d0;
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 11px;
+      margin-bottom: 6px;
+    }
+    .consent-box.visible { display: block; }
+    .consent-box strong { display: block; margin-bottom: 3px; }
+    .consent-link {
+      display: block;
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: none;
+      padding: 2px 0;
+      color: #166534;
+      font-size: 11px;
+      cursor: pointer;
+      text-decoration: underline;
+    }
     .qa-item { border-top: 1px solid #e2e8f0; padding-top: 7px; margin-top: 7px; }
     .qa-label { font-weight: 600; font-size: 11.5px; color: #b91c1c; margin-bottom: 4px; cursor: pointer; }
     .qa-label:hover { text-decoration: underline; }
@@ -154,6 +178,7 @@
             </div>
             <div class="step-banner" id="iaf-step-banner">New form fields detected — click "Fill Step" to fill.</div>
             <div class="attach-note" id="iaf-attach-note"></div>
+            <div class="consent-box" id="iaf-consents"></div>
             <div class="stats" id="iaf-stats">Ready. Click "Fill Step" to autofill.</div>
             <details class="diag-details" id="iaf-diag" style="display:none;">
               <summary id="iaf-diag-summary">Field details</summary>
@@ -221,6 +246,7 @@
       const allSuggestions = [];
       const allUnknowns = [];
       const allNotes = [];
+      const allTickedConsents = [];
 
       frameReports.forEach((rep, fToken) => {
         totalFilled += rep.filled || 0;
@@ -232,6 +258,7 @@
         (rep.suggestions || []).forEach((s) => allSuggestions.push({ ...s, frameToken: fToken }));
         (rep.unknowns || []).forEach((u) => allUnknowns.push({ ...u, frameToken: fToken }));
         (rep.fieldNotes || []).forEach((n) => allNotes.push({ ...n, frameToken: fToken }));
+        (rep.tickedConsents || []).forEach((c) => allTickedConsents.push({ ...c, frameToken: fToken }));
       });
 
       const statsEl = hudShadow.getElementById("iaf-stats");
@@ -258,6 +285,28 @@
       } else {
         attachNote.textContent = "";
         attachNote.classList.remove("visible");
+      }
+
+      const consentBox = hudShadow.getElementById("iaf-consents");
+      consentBox.innerHTML = "";
+      if (allTickedConsents.length > 0) {
+        const title = doc.createElement("strong");
+        title.textContent = `Consent boxes ticked (${allTickedConsents.length}) — click to review:`;
+        consentBox.appendChild(title);
+        allTickedConsents.forEach((item) => {
+          const btn = doc.createElement("button");
+          btn.type = "button";
+          btn.className = "consent-link";
+          btn.textContent = `\u2713 ${item.label}`;
+          btn.addEventListener("click", (e) => {
+            if (!e.isTrusted) return;
+            handlers.onFocusField?.(item);
+          });
+          consentBox.appendChild(btn);
+        });
+        consentBox.classList.add("visible");
+      } else {
+        consentBox.classList.remove("visible");
       }
 
       const diagWrap = hudShadow.getElementById("iaf-diag");

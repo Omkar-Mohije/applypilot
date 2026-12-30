@@ -839,3 +839,62 @@ test("Taleo Business Edition (tbe.taleo.net / <pod>.tbe.taleo.net) scopes by org
     assert.equal(Profile.isScopeKeyAutoFillSafe(s), false, `Shared product host ${sharedUrl} (${s}) must be suggest-only`);
   }
 });
+
+test("routine consent checkbox classifier ticks only privacy/terms/accuracy and blocks declarations, opt-ins, and bundled labels", () => {
+  const allowed = [
+    "I acknowledge the Privacy Policy",
+    "I agree to the data processing notice (GDPR)",
+    "I accept the Terms and Conditions",
+    "I agree to the Terms of Use",
+    "I agree to the terms",
+    "I certify that the information I provided is true and accurate."
+  ];
+  for (const label of allowed) {
+    const on = Matcher.matchField({ kind: "checkbox", tag: "input", type: "checkbox", label }, profile, { tickConsents: true });
+    assert.equal(on.action, "fill", `Expected fill for routine consent: ${label}`);
+    assert.equal(on.value, true);
+    assert.equal(on.source, "routine_consent");
+
+    const off = Matcher.matchField({ kind: "checkbox", tag: "input", type: "checkbox", label }, profile, { tickConsents: false });
+    assert.equal(off.action, "skip", `Expected skip when tickConsents=false: ${label}`);
+  }
+
+  const blocked = [
+    // Marketing / newsletter / talent community
+    "I agree to receive marketing emails",
+    "Subscribe to our newsletter",
+    "Join our talent community for future opportunities",
+    "Send me updates",
+    "Opt-in to job alerts via SMS",
+    // Background / credit / drug checks
+    "I authorize a background check",
+    "I consent to a credit check and consumer report",
+    "I agree to a pre-employment drug test",
+    // Arbitration / waivers / NDAs
+    "I agree to binding arbitration",
+    "I waive my right to a jury trial",
+    "I accept the release of liability waiver",
+    "I agree to the non-disclosure agreement (NDA)",
+    // Factual declarations
+    "I confirm I have no criminal convictions or felony record",
+    "I am not bound by a non-compete agreement",
+    "I have no relatives working at this company",
+    "I have not previously worked for this employer",
+    "I confirm I am legally authorized to work without visa sponsorship",
+    "I confirm no conflict of interest",
+    // Demographics
+    "I agree to the EEO gender and ethnicity disclosure",
+    // Unclassified / vague
+    "I acknowledge the above",
+    "Confirm",
+    // Bundled allowed + blocked MUST stay manual
+    "I accept the Privacy Policy and agree to receive marketing emails",
+    "I agree to the Terms and Conditions and authorize a background check",
+    "I certify the information provided is accurate and I have no criminal record",
+    "I accept the Terms and Conditions and agree to binding arbitration"
+  ];
+  for (const label of blocked) {
+    const res = Matcher.matchField({ kind: "checkbox", tag: "input", type: "checkbox", label }, profile, { tickConsents: true });
+    assert.equal(res.action, "skip", `Expected skip for blocked/bundled checkbox: ${label}`);
+  }
+});

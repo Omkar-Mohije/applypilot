@@ -28,6 +28,28 @@
   const JOB_LOC_RE = /\b(job|work|office|preferred|desired|relocat\w*|interview|host|receiving|target|employer|company|university)\b/;
   const EMPLOYER_RELATION_RE = /\b(previously|ever\s+worked|worked\s+(?:here|for|at|with)|employed\s+(?:here|by|at)|former\s+employee|current\s+employee|know\s+anyone|relative|family\s+member|referred\s+by|referral)\b/i;
 
+  // Routine consent checkbox classification: ONLY privacy/data-processing, terms acceptance,
+  // and "information provided is true/accurate". Any bundled blocked pattern keeps it manual.
+  const ALLOWED_ROUTINE_CONSENT_RE = /\b(?:privacy\s+(?:policy|notice|statement)|data\s+(?:processing|privacy|protection)|gdpr|personal\s+data|terms\s+(?:and|&)\s+conditions|terms\s+of\s+(?:use|service)|terms\s+and\s+privacy|(?:accept|agree\s+to)\s+(?:the\s+)?terms|(?:information|details|answers|statements?|application)\s+(?:i\s+(?:have\s+)?provided|submitted|above)\s+(?:is|are)\s+(?:true|accurate|complete|correct)|(?:true|accurate)\s+(?:and|&)\s+(?:complete|accurate|correct)|certify\s+that\s+(?:the|all|this)\s+(?:information|answers|details))\b/i;
+  const BLOCKED_CONSENT_RE = new RegExp(
+    [
+      "\\b(?:marketing|newsletter|newsletters|promotional|promotions|talent\\s+community|talent\\s+network|talent\\s+pool|future\\s+opportunit(?:y|ies)|job\\s+alerts?|sms\\s+alerts?|text\\s+messages?|updates?\\s+(?:by|via)\\s+(?:email|sms|phone)|keep\\s+me\\s+(?:informed|updated)|send\\s+me\\s+(?:updates|emails|alerts)|contact\\s+me\\s+(?:about|for)\\s+(?:future|other)|opt[- ]?in|subscribe)\\b",
+      "\\b(?:background\\s+check|credit\\s+check|consumer\\s+report|reference\\s+check|drug\\s+(?:test|screen(?:ing)?)|medical\\s+exam|driving\\s+record)\\b",
+      "\\b(?:arbitrat(?:ion|e)|waiv(?:er|e)|jury\\s+trial|class\\s+action|indemnif(?:y|ication)|hold\\s+harmless|release\\s+(?:of\\s+)?liability|non[- ]?disclosure|nda|confidentiality\\s+agreement|ip\\s+assignment)\\b",
+      "\\b(?:criminal|conviction|convicted|felony|misdemeanor|offen[cs]e|arrest|non[- ]?compete|non[- ]?solicit(?:ation)?|restrictive\\s+covenant|relatives?|family\\s+members?|spouse|partner\\s+works|know\\s+anyone|prior\\s+employ(?:ment|ee)|previous(?:ly)?\\s+employ(?:ed|ment)|ever\\s+worked|previously\\s+worked|former\\s+employee|current\\s+employee|work\\s+authori[sz]ation|authori[sz]ed\\s+to\\s+work|eligible\\s+to\\s+work|right\\s+to\\s+work|visa|sponsorship|citizen(?:ship)?|permanent\\s+resident|green\\s+card|export\\s+control|sanctions?|debarred|conflict\\s+of\\s+interest)\\b",
+      "\\b(?:gender|sex|race|ethnic(?:ity)?|veteran|disabilit(?:y|ies)|disabled|religion|caste|sexual\\s+orientation|marital\\s+status|pronouns?|indigenous|hispanic|latino|eeo|equal\\s+opportunity)\\b"
+    ].join("|"),
+    "i"
+  );
+
+  function isRoutineConsentLabel(text) {
+    const t = String(text || "").replace(/\s+/g, " ").trim();
+    if (!t || t.length < 5) return false;
+    // Blocked check runs FIRST so any bundled label stays manual.
+    if (BLOCKED_CONSENT_RE.test(t)) return false;
+    return ALLOWED_ROUTINE_CONSENT_RE.test(t);
+  }
+
   const MONTHS = {
     jan: "01", january: "01", feb: "02", february: "02", mar: "03", march: "03",
     apr: "04", april: "04", may: "05", jun: "06", june: "06", jul: "07", july: "07",
@@ -459,9 +481,14 @@
     const sectionNorm = normalizeText(ctx.sectionHeading || field.sectionHeading || "");
     const hintsNorm = normalizeText(ctx.ancestorHints || field.ancestorHints || "");
 
-    // Guard 1: Never auto-tick any checkbox (consent or otherwise)
+    // Guard 1: Checkboxes — only routine privacy/terms/accuracy consents when toggle is enabled.
+    // All marketing, checks, waivers, factual declarations, demographics, and bundled labels stay manual.
     if (field.kind === "checkbox" || (field.type || "").toLowerCase() === "checkbox") {
-      const isConsent = CONSENT_FIELD_RE.test(`${rawLabel} ${field.helper || ""}`);
+      const combined = [rawLabel, field.ariaLabel, field.helper].filter(Boolean).join(" ");
+      if (ctx.tickConsents === true && isRoutineConsentLabel(combined)) {
+        return { action: "fill", value: true, source: "routine_consent" };
+      }
+      const isConsent = CONSENT_FIELD_RE.test(combined);
       return { action: "skip", value: null, source: isConsent ? "consent_guard" : "checkbox_guard" };
     }
 
@@ -905,7 +932,8 @@
     detectWorkAuthJurisdiction,
     matchFileField,
     matchField,
-    chooseBestOption
+    chooseBestOption,
+    isRoutineConsentLabel
   };
 
   if (typeof module !== "undefined" && module.exports) {

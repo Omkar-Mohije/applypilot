@@ -139,10 +139,11 @@ async function startupTasks() {
   await IAFDb.migrateLegacyDocs().catch(() => {});
   await withProfileLock(async () => {
     await chrome.storage.local.remove?.(["bridgeEnabled", "bridgeUrl", "bridgeToken"]);
-    const data = await chrome.storage.local.get(["resumeChoice", "skipFilled", "profile"]);
+    const data = await chrome.storage.local.get(["resumeChoice", "skipFilled", "tickConsents", "profile"]);
     await chrome.storage.local.set({
       resumeChoice: data.resumeChoice || "primary",
-      skipFilled: data.skipFilled !== undefined ? Boolean(data.skipFilled) : true
+      skipFilled: data.skipFilled !== undefined ? Boolean(data.skipFilled) : true,
+      tickConsents: data.tickConsents !== undefined ? Boolean(data.tickConsents) : true
     });
     if (data.profile) {
       const { profile } = IAFProfile.validateAndNormalizeProfile(data.profile);
@@ -265,7 +266,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, error: "Unauthorized frame or expired gesture token" });
           return;
         }
-        const { profile, resumeChoice, skipFilled } = await chrome.storage.local.get(["profile", "resumeChoice", "skipFilled"]);
+        const { profile, resumeChoice, skipFilled, tickConsents } = await chrome.storage.local.get(["profile", "resumeChoice", "skipFilled", "tickConsents"]);
         if (!profile) {
           sendResponse({ ok: false, error: "No profile loaded. Import a profile.json in the popup." });
           return;
@@ -274,7 +275,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           ok: true,
           profile,
           resumeChoice: resumeChoice || "primary",
-          skipFilled: skipFilled !== undefined ? Boolean(skipFilled) : true
+          skipFilled: skipFilled !== undefined ? Boolean(skipFilled) : true,
+          tickConsents: tickConsents !== false
         });
         return;
       }

@@ -43,7 +43,13 @@ function boot(html, opts = {}) {
       sendMessage: (msg, cb) => {
         messages.push(msg);
         if (msg.type === "GET_RUN_PROFILE") {
-          cb?.({ ok: true, profile: activeProfile, resumeChoice: "primary", skipFilled: true });
+          cb?.({
+            ok: true,
+            profile: activeProfile,
+            resumeChoice: "primary",
+            skipFilled: opts.skipFilled !== undefined ? opts.skipFilled : true,
+            tickConsents: opts.tickConsents !== undefined ? opts.tickConsents : true
+          });
           return;
         }
         if (msg.type === "FETCH_DOC") {
@@ -123,7 +129,7 @@ test("fills own fields, handles PIN Code vs UPI PIN, skips sensitive/referee/che
   assert.ok(w.document.getElementById("essay").classList.contains("iaf-suggested"));
   assert.equal(v("deg"), "Master's");
   assert.equal(w.document.querySelector('input[name="sp"]:checked').value, "n");
-  assert.equal(w.document.getElementById("agree").checked, false);
+  assert.equal(w.document.getElementById("agree").checked, true);
   assert.equal(v("rn"), "");
   assert.equal(v("re"), "");
 
@@ -410,7 +416,13 @@ test("HUD displays local DataTransfer notice warning user to verify the site sho
       lastError: null,
       sendMessage: (msg, cb) => {
         if (msg.type === "GET_RUN_PROFILE") {
-          cb?.({ ok: true, profile: activeProfile, resumeChoice: "primary", skipFilled: true });
+          cb?.({
+            ok: true,
+            profile: activeProfile,
+            resumeChoice: "primary",
+            skipFilled: true,
+            tickConsents: true
+          });
           return;
         }
         if (msg.type === "FETCH_DOC") {
@@ -438,4 +450,96 @@ test("HUD displays local DataTransfer notice warning user to verify the site sho
   assert.ok(noteEl?.classList.contains("visible"), "Attach note should be visible after DataTransfer attach");
   assert.match(noteEl.textContent, /does not prove upload/i);
   assert.match(noteEl.textContent, /check that the site actually shows the file/i);
+});
+
+test("routine consent checkboxes: ticks allowed only, lists in HUD, respects toggle off, never unticks or re-ticks user-unticked", async () => {
+  const html = `<body><form>
+    <label><input type="checkbox" id="c-priv"> I acknowledge the Privacy Policy</label>
+    <label><input type="checkbox" id="c-terms"> I accept the Terms and Conditions</label>
+    <label><input type="checkbox" id="c-acc"> I certify that the information I provided is true and accurate</label>
+    <label><input type="checkbox" id="c-mkt"> I agree to receive marketing emails</label>
+    <label><input type="checkbox" id="c-bg"> I authorize a background check</label>
+    <label><input type="checkbox" id="c-bundle"> I accept the Privacy Policy and agree to receive marketing emails</label>
+    <label><input type="checkbox" id="c-pre" checked> Already checked opt-in</label>
+  </form></body>`;
+
+  const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://jobs.example.com/apply" });
+  const w = dom.window;
+  w.__IAF_NO_LAYOUT__ = true;
+  w.CSS = { escape: (s) => String(s).replace(/([^\w-])/g, "\\$1") };
+
+  let capturedShadow = null;
+  const origAttach = w.HTMLElement.prototype.attachShadow;
+  w.HTMLElement.prototype.attachShadow = function (init) {
+    const sr = origAttach.call(this, init);
+    if (this.id === "iaf-hud-host") capturedShadow = sr;
+    return sr;
+  };
+
+  let listener = null;
+  const activeProfile = makeProfile();
+  w.chrome = {
+    runtime: {
+      id: "test-ext-id",
+      lastError: null,
+      sendMessage: (msg, cb) => {
+        if (msg.type === "GET_RUN_PROFILE") {
+          cb?.({ ok: true, profile: activeProfile, resumeChoice: "primary", skipFilled: false, tickConsents: true });
+          return;
+        }
+        cb?.({ ok: true });
+      },
+      onMessage: { addListener: (fn) => { listener = fn; } }
+    }
+  };
+
+  w.eval(readExt("lib/profile.js"));
+  w.eval(readExt("lib/permissions.js"));
+  w.eval(readExt("lib/ats_adapters.js"));
+  w.eval(readExt("lib/matcher.js"));
+  w.eval(readExt("lib/dom_context.js"));
+  w.eval(readExt("lib/hud.js"));
+  w.eval(readExt("content.js"));
+
+  const runOnce = async (id) => {
+    await new Promise((res) => listener({ type: "PREPARE_RUN", runId: id }, {}, res));
+    await new Promise((res) => listener({ type: "RUN_AUTOFILL_FRAME", runId: id, runToken: `tok-${id}` }, {}, res));
+  };
+
+  await runOnce(1);
+  assert.equal(w.document.getElementById("c-priv").checked, true);
+  assert.equal(w.document.getElementById("c-terms").checked, true);
+  assert.equal(w.document.getElementById("c-acc").checked, true);
+  assert.equal(w.document.getElementById("c-mkt").checked, false);
+  assert.equal(w.document.getElementById("c-bg").checked, false);
+  assert.equal(w.document.getElementById("c-bundle").checked, false);
+  assert.equal(w.document.getElementById("c-pre").checked, true, "Already-checked box must never be unticked");
+
+  const consentText = capturedShadow?.getElementById("iaf-consents")?.textContent || "";
+  assert.match(consentText, /Consent boxes ticked \(3\)/);
+  assert.match(consentText, /Privacy Policy/);
+  assert.match(consentText, /Terms and Conditions/);
+  assert.match(consentText, /true and accurate/);
+
+  // User manually unticks a box -> next run MUST NOT re-tick it
+  const priv = w.document.getElementById("c-priv");
+  priv.checked = false;
+  priv.dataset.iafUserEdited = "1";
+  await runOnce(2);
+  assert.equal(priv.checked, false, "User-unticked consent box must never be re-ticked");
+
+  // Dynamically added consent checkbox must NOT be auto-ticked by MutationObserver without user gesture
+  const dynLabel = w.document.createElement("label");
+  dynLabel.innerHTML = '<input type="checkbox" id="c-dyn"> I accept the Terms and Conditions';
+  w.document.querySelector("form").appendChild(dynLabel);
+  await new Promise((r) => setTimeout(r, 380));
+  assert.equal(w.document.getElementById("c-dyn").checked, false, "Auto-watch must never tick checkboxes");
+
+  // Toggle OFF ticks nothing on a fresh run
+  const { w: wOff, run: runOff } = boot(html, { tickConsents: false });
+  await runOff();
+  assert.equal(wOff.document.getElementById("c-priv").checked, false);
+  assert.equal(wOff.document.getElementById("c-terms").checked, false);
+  assert.equal(wOff.document.getElementById("c-acc").checked, false);
+  assert.equal(wOff.document.getElementById("c-pre").checked, true);
 });

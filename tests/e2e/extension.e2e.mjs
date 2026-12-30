@@ -54,6 +54,7 @@ const FORM_HTML = `<!DOCTYPE html>
       <label><input type="radio" name="auth_unclear" value="No" /> No</label>
     </fieldset>
     <label><input type="checkbox" id="terms" /> I agree to the terms</label>
+    <label><input type="checkbox" id="marketing" /> I agree to receive marketing emails</label>
     <div id="step2-container"></div>
     <button type="button" id="next-step">Next Step</button>
     <button type="submit" id="submit-btn">Submit Application</button>
@@ -210,7 +211,8 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
     assert.equal(await formPage.isChecked('input[name="auth_in"][value="Yes"]'), true);
     assert.equal(await formPage.isChecked('input[name="auth_unclear"][value="Yes"]'), false);
     assert.equal(await formPage.isChecked('input[name="auth_unclear"][value="No"]'), false);
-    assert.equal(await formPage.isChecked("#terms"), false);
+    assert.equal(await formPage.isChecked("#terms"), true, "Routine terms checkbox should be ticked when toggle is on");
+    assert.equal(await formPage.isChecked("#marketing"), false, "Marketing checkbox must never be auto-ticked");
 
     const attachedInfo = await formPage.evaluate(() => {
       const f = document.getElementById("cv").files[0];

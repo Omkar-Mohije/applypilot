@@ -6,6 +6,7 @@ const statusDot = document.getElementById("status-dot");
 const statusText = document.getElementById("status-text");
 const resumeSelect = document.getElementById("resume-select");
 const toggleSkipFilled = document.getElementById("toggle-skipfilled");
+const toggleTickConsents = document.getElementById("toggle-tick-consents");
 const toggleAtsIframes = document.getElementById("toggle-ats-iframes");
 const atsIframeLabel = document.getElementById("ats-iframe-label");
 const permActions = document.getElementById("perm-actions");
@@ -311,11 +312,12 @@ async function refreshQaCache() {
 }
 
 async function refreshState() {
-  const data = await chrome.storage.local.get(["enabled", "resumeChoice", "skipFilled", "profile"]);
+  const data = await chrome.storage.local.get(["enabled", "resumeChoice", "skipFilled", "tickConsents", "profile"]);
   const isEnabled = data.enabled !== false;
   applyEnabledUi(isEnabled);
   resumeSelect.value = data.resumeChoice || "primary";
   toggleSkipFilled.checked = data.skipFilled !== undefined ? Boolean(data.skipFilled) : true;
+  if (toggleTickConsents) toggleTickConsents.checked = data.tickConsents !== false;
 
   applyDocumentLabels(data.profile);
 
@@ -366,6 +368,10 @@ resumeSelect.addEventListener("change", () => {
 
 toggleSkipFilled.addEventListener("change", () => {
   chrome.storage.local.set({ skipFilled: toggleSkipFilled.checked });
+});
+
+toggleTickConsents?.addEventListener("change", () => {
+  chrome.storage.local.set({ tickConsents: toggleTickConsents.checked });
 });
 
 toggleAtsIframes.addEventListener("change", async () => {
@@ -519,7 +525,7 @@ document.querySelectorAll("[data-del-key]").forEach((btn) => {
 });
 
 document.getElementById("btn-copy-diag")?.addEventListener("click", async () => {
-  const store = await chrome.storage.local.get(["enabled", "profile", "resumeChoice", "skipFilled"]);
+  const store = await chrome.storage.local.get(["enabled", "profile", "resumeChoice", "skipFilled", "tickConsents"]);
   const manifest = chrome.runtime.getManifest();
   const perms = await chrome.permissions.getAll();
   const docsMeta = await IAFDb.listDocMeta();
@@ -551,7 +557,8 @@ document.getElementById("btn-copy-diag")?.addEventListener("click", async () => 
     qaCacheEntries: IAFProfile.countQaEntries(p?.custom_qa_cache),
     settings: {
       resumeChoice: store.resumeChoice || "primary",
-      skipFilled: store.skipFilled !== undefined ? Boolean(store.skipFilled) : true
+      skipFilled: store.skipFilled !== undefined ? Boolean(store.skipFilled) : true,
+      tickConsents: store.tickConsents !== false
     },
     documents: docsSummary,
     migration: {

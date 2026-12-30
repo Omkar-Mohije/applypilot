@@ -209,7 +209,12 @@
     }
 
     if (field.kind === "checkbox") {
-      return false;
+      // Never untick anything; only tick when explicitly decided as routine consent.
+      if (value !== true) return false;
+      if (field.el.checked) return true;
+      field.el.click();
+      await sleep(30);
+      return Boolean(field.el.checked);
     }
 
     if (field.kind === "radio_group") {
@@ -385,8 +390,8 @@
 
   function skipReasonText(source) {
     switch (source) {
-      case "consent_guard": return "consent/legal checkbox (manual only)";
-      case "checkbox_guard": return "checkbox (never auto-checked)";
+      case "consent_guard": return "consent/legal/declaration checkbox (manual only)";
+      case "checkbox_guard": return "checkbox (unclassified, manual only)";
       case "other_person_guard": return "referee/emergency contact section";
       case "demographic_guard": return "demographic field without explicit profile value";
       case "excluded": return "sensitive credential or search control";
@@ -527,7 +532,7 @@
       unansweredEls = new WeakSet();
       elToQaMeta = new WeakMap();
 
-      const { profile, resumeChoice, skipFilled } = authRes;
+      const { profile, resumeChoice, skipFilled, tickConsents } = authRes;
       scanStamp += 1;
       pruneDisconnectedRegistry();
       const fields = scanControls({
@@ -547,12 +552,17 @@
       const suggestions = [];
       const unknowns = [];
       const fieldNotes = [];
+      const tickedConsents = [];
       const cacheableItems = [];
 
       for (const field of fields) {
         const label = field.label || field.ariaLabel || field.placeholder || field.name || field.id || "Field";
 
-        if (field.el.dataset?.iafUserEdited === "1" || (skipFilled && isFieldAlreadyPopulated(field))) {
+        if (
+          field.el.dataset?.iafUserEdited === "1" ||
+          (field.kind === "checkbox" && isFieldAlreadyPopulated(field)) ||
+          (skipFilled && isFieldAlreadyPopulated(field))
+        ) {
           markField(field, "iaf-filled");
           alreadyPopulated += 1;
           continue;
@@ -563,7 +573,8 @@
           ancestorHints: field.ancestorHints,
           eduIdx: field.blockIndex,
           expIdx: field.blockIndex,
-          pageUrl: globalThis.location?.href || ""
+          pageUrl: globalThis.location?.href || "",
+          tickConsents: tickConsents !== false
         };
 
         if (field.kind === "file") {
@@ -628,6 +639,9 @@
           if (applied) {
             markField(field, "iaf-filled");
             filled += 1;
+            if (decision.source === "routine_consent") {
+              tickedConsents.push({ elId: field.elId, label });
+            }
             continue;
           }
           markField(field, "iaf-failed");
@@ -684,7 +698,8 @@
         attachedDocs,
         suggestions,
         unknowns,
-        fieldNotes
+        fieldNotes,
+        tickedConsents
       };
 
       if (IS_TOP) {
@@ -738,7 +753,8 @@
           attachedDocs: msg.attachedDocs || 0,
           suggestions: msg.suggestions || [],
           unknowns: msg.unknowns || [],
-          fieldNotes: msg.fieldNotes || []
+          fieldNotes: msg.fieldNotes || [],
+          tickedConsents: msg.tickedConsents || []
         });
         hud.render(frameReports);
       }
