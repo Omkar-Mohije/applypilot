@@ -292,6 +292,82 @@ test("background SAVE_QA derives scopeKey from sender URL, ignores spoofed paylo
   assert.equal(harness.storage.profile, undefined);
 });
 
+test("background sub-frame scopeKey comes solely from sub-frame sender.url at registration/save and ignores spoofed fields", async () => {
+  const harness = createBgHarness();
+  const topSender = {
+    id: "ext-test-id",
+    tab: { id: 105, url: "https://company.example/careers/engineer" },
+    frameId: 0,
+    origin: "https://company.example",
+    url: "https://company.example/careers/engineer"
+  };
+  const subSender = {
+    id: "ext-test-id",
+    tab: { id: 105, url: "https://company.example/careers/engineer" },
+    frameId: 7,
+    origin: "https://boards.greenhouse.io",
+    url: "https://boards.greenhouse.io/embed/job_app?for=Acme&gh_jid=42&token=secret"
+  };
+
+  await harness.call({ type: "START_AUTOFILL", tabId: 105, injectFirst: false }, topSender);
+  const runToken = harness.sentToTab.find((m) => m.tabId === 105 && m.msg.type === "RUN_AUTOFILL_FRAME").msg.runToken;
+
+  // Sub-frame registration includes spoofed scope fields — all must be ignored
+  const regRes = await harness.call({
+    type: "REGISTER_UNANSWERED",
+    runToken,
+    frameToken: "ft-sub",
+    scopeKey: "attacker.example|spoof-reg",
+    pageScope: "attacker.example|spoof-reg",
+    url: "https://attacker.example/spoof-reg",
+    items: [
+      { elId: "sub-1", question: "how did you hear about us", scopeKey: "attacker.example|spoof-item" },
+      { elId: "sub-2", question: "favorite open source tool", scopeKey: "attacker.example|spoof-item" }
+    ]
+  }, subSender);
+  assert.equal(regRes.ok, true);
+  assert.equal(regRes.count, 2);
+
+  // Path 1: Direct sub-frame SAVE_QA (passive learning) with spoofed scope fields
+  const directSave = await harness.call({
+    type: "SAVE_QA",
+    runToken,
+    frameToken: "ft-sub",
+    elId: "sub-1",
+    question: "how did you hear about us",
+    answer: "Subframe Direct",
+    scopeKey: "attacker.example|spoof-save",
+    pageScope: "attacker.example|spoof-save",
+    url: "https://attacker.example/spoof-save"
+  }, subSender);
+  assert.equal(directSave.ok, true);
+  assert.equal(directSave.scopeKey, "boards.greenhouse.io|embed:acme");
+
+  // Path 2: Top-frame HUD SAVE_QA relaying a sub-frame item with spoofed scope fields
+  const hudSave = await harness.call({
+    type: "SAVE_QA",
+    runToken,
+    frameToken: "ft-sub",
+    elId: "sub-2",
+    question: "favorite open source tool",
+    answer: "Subframe HUD",
+    scopeKey: "attacker.example|spoof-hud",
+    pageScope: "attacker.example|spoof-hud",
+    url: "https://attacker.example/spoof-hud"
+  }, topSender);
+  assert.equal(hudSave.ok, true);
+  assert.equal(hudSave.scopeKey, "boards.greenhouse.io|embed:acme");
+
+  const cache = harness.storage.profile.custom_qa_cache;
+  assert.equal(cache["attacker.example|spoof-reg"], undefined);
+  assert.equal(cache["attacker.example|spoof-item"], undefined);
+  assert.equal(cache["attacker.example|spoof-save"], undefined);
+  assert.equal(cache["attacker.example|spoof-hud"], undefined);
+  assert.equal(cache["company.example|careers"], undefined);
+  assert.equal(cache["boards.greenhouse.io|embed:acme"]["how did you hear about us"].answer, "Subframe Direct");
+  assert.equal(cache["boards.greenhouse.io|embed:acme"]["favorite open source tool"].answer, "Subframe HUD");
+});
+
 test("background SET_ENABLED pauses extension, clears active run tokens, and rejects triggers while paused", async () => {
   const harness = createBgHarness();
   const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
