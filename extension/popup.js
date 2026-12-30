@@ -20,6 +20,9 @@ const toggleBridgeEnabled = document.getElementById("toggle-bridge-enabled");
 const btnSyncBridge = document.getElementById("btn-sync-bridge");
 const diagPreview = document.getElementById("diag-preview");
 const btnClearAllData = document.getElementById("btn-clear-all-data");
+const qaCacheDetails = document.getElementById("qa-cache-details");
+const qaCacheCount = document.getElementById("qa-cache-count");
+const qaCacheList = document.getElementById("qa-cache-list");
 
 let pageAtsOrigins = [];
 
@@ -204,6 +207,126 @@ function applyBridgeEnabledUi(isBridgeEnabled) {
   }
 }
 
+function truncateAnswer(text, maxLen = 80) {
+  const s = String(text || "");
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}\u2026` : s;
+}
+
+function renderQaCache(cache) {
+  if (!qaCacheList || !qaCacheCount) return;
+  qaCacheList.textContent = "";
+  const scopes = Object.keys(cache || {}).sort((a, b) => {
+    if (a === IAFProfile.LEGACY_QA_SCOPE) return 1;
+    if (b === IAFProfile.LEGACY_QA_SCOPE) return -1;
+    return a.localeCompare(b);
+  });
+  const total = IAFProfile.countQaEntries(cache);
+  qaCacheCount.textContent = String(total);
+
+  if (scopes.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "qa-empty";
+    empty.textContent = "No learned answers saved yet.";
+    qaCacheList.appendChild(empty);
+    return;
+  }
+
+  for (const scopeKey of scopes) {
+    const bucket = cache[scopeKey] || {};
+    const questions = Object.keys(bucket).sort();
+    if (!questions.length) continue;
+
+    const group = document.createElement("div");
+    group.className = "qa-scope-group";
+    group.dataset.scopeKey = scopeKey;
+
+    const header = document.createElement("div");
+    header.className = "qa-scope-header";
+
+    const name = document.createElement("span");
+    name.className = scopeKey === IAFProfile.LEGACY_QA_SCOPE ? "qa-scope-name legacy" : "qa-scope-name";
+    name.textContent = scopeKey === IAFProfile.LEGACY_QA_SCOPE
+      ? `${scopeKey} (suggest-only)`
+      : scopeKey;
+
+    const delScopeBtn = document.createElement("button");
+    delScopeBtn.type = "button";
+    delScopeBtn.className = "btn-link";
+    delScopeBtn.dataset.delScope = scopeKey;
+    delScopeBtn.textContent = "Delete";
+    delScopeBtn.title = `Delete all learned answers for ${scopeKey}`;
+    delScopeBtn.addEventListener("click", () => {
+      chrome.runtime.sendMessage({ type: "DELETE_QA_SCOPE", scopeKey }, (res) => {
+        if (res?.ok) {
+          renderQaCache(res.cache || {});
+          setStatus(true, `Deleted learned answers for ${scopeKey}`);
+        } else {
+          setStatus(false, res?.error || "Could not delete scope");
+        }
+      });
+    });
+
+    header.append(name, delScopeBtn);
+    group.appendChild(header);
+
+    for (const q of questions) {
+      const entry = bucket[q];
+      const answerText = typeof entry === "string" ? entry : (entry?.answer || "");
+
+      const row = document.createElement("div");
+      row.className = "qa-entry-row";
+      row.dataset.question = q;
+
+      const textWrap = document.createElement("div");
+      textWrap.className = "qa-entry-text";
+
+      const qEl = document.createElement("span");
+      qEl.className = "qa-entry-q";
+      qEl.textContent = q;
+
+      const aEl = document.createElement("span");
+      aEl.className = "qa-entry-a";
+      aEl.textContent = truncateAnswer(answerText);
+      if (answerText.length > 80) aEl.title = answerText;
+
+      textWrap.append(qEl, aEl);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-link";
+      delBtn.dataset.delEntry = q;
+      delBtn.textContent = "Delete";
+      delBtn.title = "Delete this learned answer";
+      delBtn.addEventListener("click", () => {
+        chrome.runtime.sendMessage({ type: "DELETE_QA_ENTRY", scopeKey, question: q }, (res) => {
+          if (res?.ok) {
+            renderQaCache(res.cache || {});
+            setStatus(true, "Deleted learned answer");
+          } else {
+            setStatus(false, res?.error || "Could not delete entry");
+          }
+        });
+      });
+
+      row.append(textWrap, delBtn);
+      group.appendChild(row);
+    }
+
+    qaCacheList.appendChild(group);
+  }
+}
+
+async function refreshQaCache() {
+  if (!qaCacheList) return;
+  const res = await new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type: "GET_QA_CACHE" }, (r) => {
+      if (chrome.runtime.lastError) resolve(null);
+      else resolve(r);
+    });
+  });
+  if (res?.ok) renderQaCache(res.cache || {});
+}
+
 async function refreshState() {
   const data = await chrome.storage.local.get(["enabled", "bridgeEnabled", "resumeChoice", "skipFilled", "profile", "bridgeUrl", "bridgeToken"]);
   const isEnabled = data.enabled !== false;
@@ -235,6 +358,7 @@ async function refreshState() {
 
   await refreshDocsMeta();
   await refreshMigrationUi();
+  await refreshQaCache();
 
   if (isEnabled && isBridgeEnabled && savedToken) {
     chrome.runtime.sendMessage({ type: "BRIDGE_HEALTH" }, (res) => {
@@ -283,6 +407,10 @@ toggleEnabled?.addEventListener("change", () => {
       await refreshState();
     }
   });
+});
+
+qaCacheDetails?.addEventListener("toggle", () => {
+  if (qaCacheDetails.open) refreshQaCache();
 });
 
 resumeSelect.addEventListener("change", () => {
@@ -363,6 +491,7 @@ document.getElementById("import-profile").addEventListener("change", async (e) =
         if (onboardingTip) onboardingTip.style.display = "none";
         applyDocumentLabels(res.profile);
         showWarnings(res.warnings);
+        refreshQaCache();
         const warnNote = res.warnings?.length ? ` (${res.warnings.length} notes)` : "";
         setStatus(true, `Imported ${file.name}${warnNote}`);
       } else {
@@ -418,6 +547,7 @@ document.getElementById("btn-sync-bridge").addEventListener("click", () => {
       profileSummary.textContent = res.profile.personal.full_name || res.profile.personal.email || "Synced";
       applyDocumentLabels(res.profile);
       showWarnings(res.warnings);
+      refreshQaCache();
       setStatus(true, "Synced profile from local bridge");
     } else {
       setStatus(false, res?.error || "Bridge unavailable or unauthorized");

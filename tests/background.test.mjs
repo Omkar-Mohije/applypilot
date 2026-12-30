@@ -473,6 +473,12 @@ test("background popup-only state handlers reject sender.tab, spoofed URLs, and 
     origin: "https://boards.greenhouse.io",
     url: "chrome-extension://ext-test-id/popup.html"
   };
+  const tabWithNoUrl = {
+    id: "ext-test-id",
+    tab: { id: 50 },
+    frameId: 0,
+    url: "chrome-extension://ext-test-id/popup.html"
+  };
   const contentSender = {
     id: "ext-test-id",
     tab: { id: 50, url: "https://boards.greenhouse.io/acme/jobs/1" },
@@ -502,7 +508,7 @@ test("background popup-only state handlers reject sender.tab, spoofed URLs, and 
   ];
 
   for (const msg of popupOnlyMessages) {
-    for (const badSender of [tabWithExtUrl, contentSender, nonExtNoTab, otherExtPage, noUrlSender]) {
+    for (const badSender of [tabWithExtUrl, tabWithNoUrl, contentSender, nonExtNoTab, otherExtPage, noUrlSender]) {
       const res = await harness.call(msg, badSender);
       assert.equal(res.ok, false, `Expected ${msg.type} to reject sender ${JSON.stringify(badSender)}`);
     }
@@ -549,4 +555,89 @@ test("background popup-only state handlers reject sender.tab, spoofed URLs, and 
   }, contentSender);
   assert.equal(saveWithRevokedToken.ok, false);
   assert.equal(harness.storage.profile.custom_qa_cache["boards.greenhouse.io|acme"], undefined);
+});
+
+test("background GET_QA_CACHE, DELETE_QA_ENTRY, DELETE_QA_SCOPE are popup-only and handle __legacy__", async () => {
+  const harness = createBgHarness();
+  const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
+  const tabSender = {
+    id: "ext-test-id",
+    tab: { id: 60, url: "https://boards.greenhouse.io/acme/jobs/1" },
+    frameId: 0,
+    origin: "https://boards.greenhouse.io",
+    url: "https://boards.greenhouse.io/acme/jobs/1"
+  };
+  const tabWithPopupUrl = {
+    ...tabSender,
+    url: "chrome-extension://ext-test-id/popup.html"
+  };
+  const nonExtSender = { id: "ext-test-id", url: "https://boards.greenhouse.io/acme/jobs/1" };
+
+  harness.storage.profile.custom_qa_cache = {
+    "legacy referral source": "Old Friend",
+    "boards.greenhouse.io|embed:acme": {
+      "how did you hear about us": { answer: "Acme Blog", savedAt: 1000 },
+      "favorite library": { answer: "Playwright", savedAt: 1001 }
+    },
+    "jobs.lever.co|openai": {
+      "how did you hear about us": { answer: "Conference", savedAt: 1002 }
+    }
+  };
+
+  // Any sender with sender.tab or non-popup URL must be rejected
+  for (const msg of [
+    { type: "GET_QA_CACHE" },
+    { type: "DELETE_QA_ENTRY", scopeKey: "boards.greenhouse.io|embed:acme", question: "favorite library" },
+    { type: "DELETE_QA_SCOPE", scopeKey: "jobs.lever.co|openai" }
+  ]) {
+    for (const bad of [tabSender, tabWithPopupUrl, nonExtSender]) {
+      assert.equal((await harness.call(msg, bad)).ok, false, `Expected ${msg.type} to reject bad sender`);
+    }
+  }
+
+  // Invalid scopeKey / prototype pollution key rejected
+  assert.equal((await harness.call({ type: "DELETE_QA_ENTRY", scopeKey: "bad scope", question: "q" }, popupSender)).ok, false);
+  assert.equal((await harness.call({ type: "DELETE_QA_ENTRY", scopeKey: "__legacy__", question: "__proto__" }, popupSender)).ok, false);
+  assert.equal((await harness.call({ type: "DELETE_QA_SCOPE", scopeKey: "bad scope" }, popupSender)).ok, false);
+
+  // Popup GET lists grouped scopes including __legacy__
+  const getRes = await harness.call({ type: "GET_QA_CACHE" }, popupSender);
+  assert.equal(getRes.ok, true);
+  assert.equal(getRes.totalEntries, 4);
+  assert.equal(getRes.scopeCount, 3);
+  assert.equal(getRes.cache.__legacy__["legacy referral source"].answer, "Old Friend");
+
+  // Delete single entry in scoped bucket
+  const delEntry = await harness.call({
+    type: "DELETE_QA_ENTRY",
+    scopeKey: "boards.greenhouse.io|embed:acme",
+    question: "favorite library"
+  }, popupSender);
+  assert.equal(delEntry.ok, true);
+  assert.equal(delEntry.deleted, true);
+  assert.equal(delEntry.totalEntries, 3);
+  assert.equal(delEntry.cache["boards.greenhouse.io|embed:acme"]["favorite library"], undefined);
+  assert.equal(delEntry.cache["boards.greenhouse.io|embed:acme"]["how did you hear about us"].answer, "Acme Blog");
+
+  // Delete single __legacy__ entry removes empty __legacy__ scope
+  const delLeg = await harness.call({
+    type: "DELETE_QA_ENTRY",
+    scopeKey: "__legacy__",
+    question: "legacy referral source"
+  }, popupSender);
+  assert.equal(delLeg.ok, true);
+  assert.equal(delLeg.deleted, true);
+  assert.equal(delLeg.cache.__legacy__, undefined);
+  assert.equal(delLeg.totalEntries, 2);
+
+  // Delete entire scope
+  const delScope = await harness.call({
+    type: "DELETE_QA_SCOPE",
+    scopeKey: "jobs.lever.co|openai"
+  }, popupSender);
+  assert.equal(delScope.ok, true);
+  assert.equal(delScope.deleted, true);
+  assert.equal(delScope.cache["jobs.lever.co|openai"], undefined);
+  assert.equal(delScope.totalEntries, 1);
+  assert.equal(delScope.scopeCount, 1);
 });

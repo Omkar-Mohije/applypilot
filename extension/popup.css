@@ -271,6 +271,74 @@ button:hover, .file-btn:hover { opacity: 0.9; }
   word-break: break-word;
 }
 
+.qa-empty {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.qa-scope-group {
+  border-top: 1px solid #e2e8f0;
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qa-scope-group:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.qa-scope-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.qa-scope-name {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #0e4194;
+  word-break: break-all;
+}
+
+.qa-scope-name.legacy {
+  color: #b45309;
+}
+
+.qa-entry-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 5px;
+  padding: 5px 6px;
+}
+
+.qa-entry-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.qa-entry-q {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #1e293b;
+  word-break: break-word;
+}
+
+.qa-entry-a {
+  font-size: 10.5px;
+  color: #475569;
+  word-break: break-word;
+}
+
 .policy-footer {
   background: #ecfdf5;
   border: 1px solid #a7f3d0;

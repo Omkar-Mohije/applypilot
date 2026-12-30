@@ -628,3 +628,115 @@ test("Real Chromium E2E: ATS adapters (Greenhouse/Ashby/Workday controls) and cr
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }
 });
+
+test("Real Chromium E2E: Learned answers popup viewer displays learned entry, deletes it, and stops suggesting/filling", async () => {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "applypilot-e2e-qa-"));
+  const tmpFilesDir = fs.mkdtempSync(path.join(os.tmpdir(), "applypilot-files-qa-"));
+  const profileJsonPath = path.join(tmpFilesDir, "profile.json");
+
+  const baseProfile = JSON.parse(fs.readFileSync(exampleProfilePath, "utf8"));
+  baseProfile.custom_qa_cache = { "legacy referral source": "Old Alum Event" };
+  fs.writeFileSync(profileJsonPath, JSON.stringify(baseProfile, null, 2));
+
+  const qaFormHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>
+    <form id="qa-form">
+      <div class="field"><label for="fn">First name</label><input id="fn" name="first_name" /></div>
+      <div class="field"><label for="hear">How did you hear about us?</label><input id="hear" required /></div>
+    </form>
+  </body></html>`;
+
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(qaFormHtml);
+  });
+  await new Promise((resolve) => server.listen(8765, resolve));
+
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: "chromium",
+      headless: true,
+      args: [
+        `--disable-extensions-except=${extDir}`,
+        `--load-extension=${extDir}`
+      ]
+    });
+
+    let [sw] = context.serviceWorkers();
+    if (!sw) sw = await context.waitForEvent("serviceworker");
+    const extId = new URL(sw.url()).host;
+
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${extId}/popup.html`);
+    await popup.setInputFiles("#import-profile", profileJsonPath);
+    await popup.waitForFunction(() => document.getElementById("profile-summary")?.textContent === "Jane Doe");
+
+    // Verify __legacy__ appears in Learned answers section and no edit/add controls exist
+    await popup.locator("#qa-cache-details summary").click();
+    await popup.waitForFunction(() =>
+      document.getElementById("qa-cache-list")?.textContent?.includes("__legacy__") &&
+      document.getElementById("qa-cache-list")?.textContent?.includes("Old Alum Event")
+    );
+    const hasEditOrAdd = await popup.evaluate(() => {
+      const box = document.getElementById("qa-cache-list");
+      return Boolean(box?.querySelector("input, textarea, select"));
+    });
+    assert.equal(hasEditOrAdd, false, "Learned answers viewer must be delete-only (no edit/add inputs)");
+
+    // Open fixture and learn a scoped answer via trusted typing
+    const formPage = await context.newPage();
+    await formPage.goto("http://127.0.0.1:8765/qa-fixture.html");
+    const tabId = await sw.evaluate(async () => (await chrome.tabs.query({ url: "http://127.0.0.1:8765/*" }))[0].id);
+
+    await popup.evaluate((id) =>
+      new Promise((resolve) => chrome.runtime.sendMessage({ type: "START_AUTOFILL", tabId: id, injectFirst: true }, resolve))
+    , tabId);
+    await formPage.bringToFront();
+    await formPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 5000 });
+    await formPage.type("#hear", "Department Seminar");
+    await formPage.press("#hear", "Tab");
+    await formPage.waitForTimeout(300);
+
+    // Confirm popup shows the learned answer under its scope and delete it
+    await popup.bringToFront();
+    await popup.reload();
+    await popup.locator("#qa-cache-details summary").click();
+    await popup.waitForFunction(() => {
+      const text = document.getElementById("qa-cache-list")?.textContent || "";
+      return text.includes("127.0.0.1|qa-fixture.html") && text.includes("Department Seminar");
+    });
+
+    await popup.locator('.qa-entry-row[data-question="how did you hear about us"] button', { hasText: "Delete" }).click();
+    await popup.waitForFunction(() =>
+      !(document.getElementById("qa-cache-list")?.textContent || "").includes("Department Seminar")
+    );
+
+    // Confirm diagnostics stay redacted (counts only)
+    await popup.locator("summary", { hasText: "Troubleshooting & Data" }).click();
+    await popup.click("#btn-copy-diag");
+    await popup.waitForFunction(() => Boolean(document.getElementById("diag-preview")?.textContent?.trim()));
+    const diagText = await popup.textContent("#diag-preview");
+    assert.equal(diagText.includes("Old Alum Event"), false, "Diagnostics must not expose Q&A answers");
+    assert.equal(diagText.includes("legacy referral source"), false, "Diagnostics must not expose Q&A questions");
+
+    // Re-run autofill on a fresh load of the same fixture: deleted answer must neither fill nor suggest
+    await formPage.goto("http://127.0.0.1:8765/qa-fixture.html");
+    const tabId2 = await sw.evaluate(async () => (await chrome.tabs.query({ url: "http://127.0.0.1:8765/*" }))[0].id);
+    await popup.evaluate((id) =>
+      new Promise((resolve) => chrome.runtime.sendMessage({ type: "START_AUTOFILL", tabId: id, injectFirst: true }, resolve))
+    , tabId2);
+    await formPage.bringToFront();
+    await formPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 5000 });
+    assert.equal(await formPage.inputValue("#hear"), "", "Deleted answer must not fill");
+    const isSuggested = await formPage.evaluate(() => document.getElementById("hear")?.classList.contains("iaf-suggested"));
+    assert.equal(isSuggested, false, "Deleted answer must not suggest");
+
+    await formPage.close();
+    await popup.close();
+  } finally {
+    if (context) await context.close();
+    server.close();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(tmpFilesDir, { recursive: true, force: true });
+  }
+});

@@ -54,12 +54,21 @@ function getValidRunEntry(tabId, token, allowQaWindow = false) {
 }
 
 function isExtensionPageSender(sender) {
-  if (!sender || sender.tab) return false;
-  if (sender.id !== chrome.runtime.id || typeof sender.url !== "string") return false;
+  if (!sender || sender.id !== chrome.runtime.id || typeof sender.url !== "string") return false;
   try {
-    const u = new URL(sender.url);
     const popup = new URL(chrome.runtime.getURL("popup.html"));
-    return u.origin === popup.origin && u.pathname === popup.pathname;
+    const u = new URL(sender.url);
+    if (u.origin !== popup.origin || u.pathname !== popup.pathname) return false;
+    if (sender.origin && sender.origin !== popup.origin) return false;
+    // Reject any sender from a tab whose URL is not the extension's own popup.html.
+    // Chrome sets sender.tab on popup.html when opened as a browser tab (e.g. in Playwright E2E),
+    // whereas content scripts always have a non-extension sender.tab.url populated by the browser process.
+    if (sender.tab) {
+      if (typeof sender.tab.url !== "string") return false;
+      const tabUrl = new URL(sender.tab.url);
+      if (tabUrl.origin !== popup.origin || tabUrl.pathname !== popup.pathname) return false;
+    }
+    return true;
   } catch (_e) {
     return false;
   }
@@ -496,6 +505,101 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const { profile, warnings } = IAFProfile.validateAndNormalizeProfile(bridgeRaw);
           await chrome.storage.local.set({ profile });
           return { ok: true, profile, warnings, source: "bridge" };
+        });
+        sendResponse(result);
+        return;
+      }
+
+      if (msg.type === "GET_QA_CACHE") {
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
+        const { profile } = await chrome.storage.local.get("profile");
+        const cache = IAFProfile.sanitizeQaCache(profile?.custom_qa_cache);
+        sendResponse({
+          ok: true,
+          cache,
+          scopeCount: Object.keys(cache).length,
+          totalEntries: IAFProfile.countQaEntries(cache)
+        });
+        return;
+      }
+
+      if (msg.type === "DELETE_QA_ENTRY") {
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
+        const scopeKey = typeof msg.scopeKey === "string"
+          ? (msg.scopeKey === IAFProfile.LEGACY_QA_SCOPE ? IAFProfile.LEGACY_QA_SCOPE : msg.scopeKey.trim().toLowerCase())
+          : "";
+        const rawQ = typeof msg.question === "string" ? msg.question.trim() : "";
+        const normQ = IAFProfile.normalizeText(rawQ);
+        if (
+          !IAFProfile.isValidScopeKey(scopeKey) ||
+          !rawQ ||
+          !normQ ||
+          ["__proto__", "constructor", "prototype"].includes(rawQ) ||
+          ["__proto__", "constructor", "prototype"].includes(normQ)
+        ) {
+          sendResponse({ ok: false, error: "Invalid scopeKey or question" });
+          return;
+        }
+        const result = await withProfileLock(async () => {
+          const { profile } = await chrome.storage.local.get("profile");
+          if (!profile) return { ok: false, error: "No active profile loaded" };
+          const cache = IAFProfile.sanitizeQaCache(profile.custom_qa_cache);
+          let deleted = false;
+          if (Object.prototype.hasOwnProperty.call(cache, scopeKey)) {
+            const bucket = cache[scopeKey];
+            if (Object.prototype.hasOwnProperty.call(bucket, normQ)) {
+              delete bucket[normQ];
+              deleted = true;
+              if (Object.keys(bucket).length === 0) {
+                delete cache[scopeKey];
+              }
+            }
+          }
+          if (deleted) {
+            profile.custom_qa_cache = cache;
+            await chrome.storage.local.set({ profile });
+          }
+          return {
+            ok: true,
+            deleted,
+            cache,
+            scopeCount: Object.keys(cache).length,
+            totalEntries: IAFProfile.countQaEntries(cache)
+          };
+        });
+        sendResponse(result);
+        return;
+      }
+
+      if (msg.type === "DELETE_QA_SCOPE") {
+        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
+        const scopeKey = typeof msg.scopeKey === "string"
+          ? (msg.scopeKey === IAFProfile.LEGACY_QA_SCOPE ? IAFProfile.LEGACY_QA_SCOPE : msg.scopeKey.trim().toLowerCase())
+          : "";
+        if (!IAFProfile.isValidScopeKey(scopeKey)) {
+          sendResponse({ ok: false, error: "Invalid scopeKey" });
+          return;
+        }
+        const result = await withProfileLock(async () => {
+          const { profile } = await chrome.storage.local.get("profile");
+          if (!profile) return { ok: false, error: "No active profile loaded" };
+          const cache = IAFProfile.sanitizeQaCache(profile.custom_qa_cache);
+          let deleted = false;
+          if (Object.prototype.hasOwnProperty.call(cache, scopeKey)) {
+            delete cache[scopeKey];
+            deleted = true;
+          }
+          if (deleted) {
+            profile.custom_qa_cache = cache;
+            await chrome.storage.local.set({ profile });
+          }
+          return {
+            ok: true,
+            deleted,
+            cache,
+            scopeCount: Object.keys(cache).length,
+            totalEntries: IAFProfile.countQaEntries(cache)
+          };
         });
         sendResponse(result);
         return;
