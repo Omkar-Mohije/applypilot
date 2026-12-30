@@ -48,10 +48,11 @@ This guide walks through installing ApplyPilot, setting up your profile and PDFs
    - **Already Populated:** Fields you had already filled (never overwritten when skip-populated is checked).
    - **Manual / Skipped:** Sensitive fields (passwords, OTPs, CAPTCHA, `UPI PIN` / `ATM PIN`), checkboxes/legal declarations, ambiguous work-authorization questions, or fields missing from your profile.
    - Expand **Field details** in the HUD to see the exact reason a field was skipped or left manual, and click any label to scroll straight to that input on long forms.
-4. **Long/essay answers & rich-text editors:** Cached non-sensitive Q&A answers appear as one-click **Suggestions** in the HUD so you can review before inserting.
+4. **Suggestions & work-authorization labels:** Cached long/essay answers, rich-text editors, cross-scope/ambiguous-scope Q&A hits, expected salary, and unspecified-country work-authorization prompts appear as one-click **Suggestions** in the HUD so you can review before inserting. Generic work-authorization suggestions explicitly label the country they draw from (e.g., `Based on profile country: IN`).
 5. **Multi-step forms:** After clicking Next to reveal a new step or dynamic section, click **Fill Step** in the HUD to fill the newly visible fields.
-6. **Teaching new non-sensitive questions:** When you manually type into an unanswered non-sensitive field (like *"How did you hear about us?"*) and tab/blur out, ApplyPilot caches that answer locally for future applications.
-7. **Always verify before submitting:** Confirm all field values, radio/dropdown selections, and website PDF upload previews yourself, tick required consent checkboxes manually, and click Submit yourself.
+6. **Teaching & managing learned answers:** When you manually type into an unanswered non-sensitive field (like *"How did you hear about us?"*) and tab/blur out, ApplyPilot caches that answer locally under a fail-safe scope (auto-fill only on confirmed single-employer ATS patterns or non-ATS hosts; unknown/shared ATS paths, embeds missing their identifier, and `__legacy__` entries remain suggest-only). To inspect or remove saved answers, expand **Learned answers** in the popup (delete-only: per-entry **Delete** and per-scope **Delete**).
+7. **On/Off pause & bridge toggles:** Use the top-right switch to pause ApplyPilot (clears active run tokens and blocks `SAVE_QA` and triggers). Use **Enable Local Bridge** under **Optional Local Bridge Settings** to disable bridge HTTP calls while keeping your saved token.
+8. **Always verify before submitting:** Confirm all field values, radio/dropdown selections, and verify that the site actually shows any attached PDF (local `DataTransfer` assignment does not prove upload), tick required consent checkboxes manually, and click Submit yourself.
 
 ---
 
@@ -116,10 +117,11 @@ python3 bridge/server.py \
   --extension-id <your_extension_id>
 ```
 
-1. Copy the generated bearer token printed on startup (saved with `0600` file permissions on POSIX).
+1. Copy the generated bearer token printed on startup (saved with `0600` permissions on POSIX; on Windows, `bridge/server.py` attempts `icacls` current-user restriction and prints a stderr warning if that fails).
 2. In the popup, expand **Optional Local Bridge Settings**, toggle **Enable Local Bridge** on, paste the token, and click **Save Bridge Settings**.
-3. If you use a custom loopback port (not `8765`), approve Chrome's optional loopback permission prompt when saving.
-4. Click **Bridge** in the Active Profile row to pull your latest `profile.json` from disk.
+3. Note: legacy `X-IAF-Token` headers return `401` and unscoped `POST /qa-cache` requests without `scopeKey` return `400`.
+4. If you use a custom loopback port (not `8765`), approve Chrome's optional loopback permission prompt when saving.
+5. Click **Bridge** in the Active Profile row to pull your latest `profile.json` from disk.
 
 ---
 
@@ -128,3 +130,17 @@ python3 bridge/server.py \
 - **Share a bug report safely:** Expand **Troubleshooting & Data** -> click **Copy Diagnostics**. The generated JSON contains only extension version, granted origins, section counts, document SHA-256 prefixes, and migration state—never your name, email, phone, address, token, or Q&A answers.
 - **Erase all local extension data:** Expand **Troubleshooting & Data** -> click **Clear Local Data**, then click **Click Again to Erase** within 5 seconds.
 - **Uninstall completely:** Clear local data as above, click **Remove** on `chrome://extensions`, and delete your local `bridge/data/` directory if you used the optional disk bridge.
+
+---
+
+## 8. Final manual checks
+
+Before tagging or sharing a release, run these checks in real Chrome:
+
+- [ ] **Permission Allow / Deny / Revoke:** Follow §3 above on a real page with a cross-origin ATS iframe. Confirm the native Chrome prompt asks only for that exact ATS origin, **Don't allow** blocks filling inside the iframe, **Allow** enables filling, and **Revoke granted optional host permissions** removes access.
+- [ ] **Real toolbar popup (not opened as a tab):** Click the ApplyPilot toolbar icon (or press `Alt+Shift+F`) and verify:
+  - `#toggle-enabled` Off disables **Autofill Current Page** / **Open HUD** and blocks filling; On restores both.
+  - `#toggle-bridge-enabled` Off keeps the saved bearer token while disabling **Bridge** sync and health checks.
+  - **Learned answers** lists entries grouped by scope (including `__legacy__`), truncates long answers, has no edit/add inputs, and per-entry / per-scope **Delete** persists across popup reopen.
+- [ ] **Autofill on 2–3 real forms without submitting:** Run **Autofill Current Page** on real Greenhouse, Lever, and/or Ashby forms without submitting. Record every wrong field, missed field, failed dropdown, or unshown PDF upload (with site and field label).
+- [ ] **ATS snapshot capture:** Save sanitized HTML snapshots of real Greenhouse, Lever, and Ashby application forms (personal values and tokens scrubbed) under `tests/fixtures/ats/` for regression tests.

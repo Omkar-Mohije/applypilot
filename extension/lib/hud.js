@@ -253,7 +253,7 @@
 
       const attachNote = hudShadow.getElementById("iaf-attach-note");
       if (totalAttached > 0) {
-        attachNote.textContent = `${totalAttached} PDF(s) attached locally — verify the site's upload preview before submitting.`;
+        attachNote.textContent = `${totalAttached} PDF(s) attached locally via DataTransfer (does not prove upload) — check that the site actually shows the file before submitting.`;
         attachNote.classList.add("visible");
       } else {
         attachNote.textContent = "";

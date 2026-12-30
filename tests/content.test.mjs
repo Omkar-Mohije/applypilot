@@ -369,3 +369,73 @@ test("HUD suggestion label shows which profile country a generic work-auth sugge
   assert.match(labelText, /Based on profile country: IN/);
   assert.equal(w.document.querySelector('input[name="wa"]:checked'), null, "Generic work-auth must remain unchecked");
 });
+
+test("HUD displays local DataTransfer notice warning user to verify the site shows the attached PDF", async () => {
+  const validPdfB64 = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n").toString("base64");
+  const dom = new JSDOM(`<body><form><label for="cv">Resume / CV</label><input id="cv" type="file" required></form></body>`, {
+    runScripts: "outside-only",
+    pretendToBeVisual: true,
+    url: "https://jobs.example.com/apply"
+  });
+  const w = dom.window;
+  w.__IAF_NO_LAYOUT__ = true;
+  w.CSS = { escape: (s) => String(s).replace(/([^\w-])/g, "\\$1") };
+
+  let capturedShadow = null;
+  const origAttach = w.HTMLElement.prototype.attachShadow;
+  w.HTMLElement.prototype.attachShadow = function (init) {
+    const sr = origAttach.call(this, init);
+    if (this.id === "iaf-hud-host") capturedShadow = sr;
+    return sr;
+  };
+  if (!w.DataTransfer) {
+    w.DataTransfer = class {
+      constructor() { this._files = []; }
+      get items() { return { add: (f) => { this._files.push(f); } }; }
+      get files() { return this._files; }
+    };
+  }
+  let assignedFiles = [];
+  Object.defineProperty(w.document.getElementById("cv"), "files", {
+    configurable: true,
+    get: () => assignedFiles,
+    set: (v) => { assignedFiles = v; }
+  });
+
+  const activeProfile = makeProfile();
+  let listener = null;
+  w.chrome = {
+    runtime: {
+      id: "test-ext-id",
+      lastError: null,
+      sendMessage: (msg, cb) => {
+        if (msg.type === "GET_RUN_PROFILE") {
+          cb?.({ ok: true, profile: activeProfile, resumeChoice: "primary", skipFilled: true });
+          return;
+        }
+        if (msg.type === "FETCH_DOC") {
+          cb?.({ ok: true, filename: "resume.pdf", base64: validPdfB64 });
+          return;
+        }
+        cb?.({ ok: true });
+      },
+      onMessage: { addListener: (fn) => { listener = fn; } }
+    }
+  };
+
+  w.eval(readExt("lib/profile.js"));
+  w.eval(readExt("lib/permissions.js"));
+  w.eval(readExt("lib/ats_adapters.js"));
+  w.eval(readExt("lib/matcher.js"));
+  w.eval(readExt("lib/dom_context.js"));
+  w.eval(readExt("lib/hud.js"));
+  w.eval(readExt("content.js"));
+
+  await new Promise((res) => listener({ type: "PREPARE_RUN", runId: 1 }, {}, res));
+  await new Promise((res) => listener({ type: "RUN_AUTOFILL_FRAME", runId: 1, runToken: "tok-pdf" }, {}, res));
+
+  const noteEl = capturedShadow?.getElementById("iaf-attach-note");
+  assert.ok(noteEl?.classList.contains("visible"), "Attach note should be visible after DataTransfer attach");
+  assert.match(noteEl.textContent, /does not prove upload/i);
+  assert.match(noteEl.textContent, /check that the site actually shows the file/i);
+});
