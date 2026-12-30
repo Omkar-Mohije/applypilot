@@ -14,6 +14,7 @@ function createBgHarness() {
     skipFilled: true
   };
   let onMessageFn = null;
+  let onInstalledFn = null;
   const sentToTab = [];
   const execCalls = [];
   let clearDocsCalled = false;
@@ -46,7 +47,7 @@ function createBgHarness() {
       runtime: {
         id: "ext-test-id",
         getURL: (p) => `chrome-extension://ext-test-id/${p}`,
-        onInstalled: { addListener: () => {} },
+        onInstalled: { addListener: (fn) => { onInstalledFn = fn; } },
         onStartup: { addListener: () => {} },
         onMessage: { addListener: (fn) => { onMessageFn = fn; } }
       },
@@ -78,6 +79,10 @@ function createBgHarness() {
             return out;
           },
           set: async (obj) => Object.assign(storage, obj),
+          remove: async (keys) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            for (const k of list) delete storage[k];
+          },
           clear: async () => { for (const k of Object.keys(storage)) delete storage[k]; }
         }
       }
@@ -94,7 +99,7 @@ function createBgHarness() {
       if (ret === false) resolve({ rejectedByListener: true });
     });
 
-  return { call, storage, sentToTab, execCalls, setFetch: (fn) => { context.fetch = fn; }, isClearDocsCalled: () => clearDocsCalled };
+  return { call, runInstalled: () => onInstalledFn?.(), storage, sentToTab, execCalls, setFetch: (fn) => { context.fetch = fn; }, isClearDocsCalled: () => clearDocsCalled };
 }
 
 test("background rejects unauthorized frames, expired/invalid runTokens, unrelated fields, and replays", async () => {
@@ -182,17 +187,7 @@ test("background rejects unauthorized frames, expired/invalid runTokens, unrelat
   assert.equal(replaySave.ok, false);
   assert.equal(storage.profile.custom_qa_cache["company.example|apply"]["how did you hear about us"].answer, "University Board");
 
-  // 9. Remote bridgeUrl in storage is rejected by BRIDGE_HEALTH (and content script cannot call BRIDGE_HEALTH)
-  storage.bridgeUrl = "https://attacker.example";
-  storage.bridgeToken = "tok";
-  const webBridgeCheck = await call({ type: "BRIDGE_HEALTH" }, topSender);
-  assert.equal(webBridgeCheck.ok, false);
-  const popupBridgeSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
-  const bridgeCheck = await call({ type: "BRIDGE_HEALTH" }, popupBridgeSender);
-  assert.equal(bridgeCheck.online, false);
-  assert.equal(bridgeCheck.reason, "invalid_url");
-
-  // 10. Webpage content scripts cannot invoke privileged popup-only handlers (IMPORT_PROFILE, OPEN_HUD)
+  // 9. Webpage content scripts cannot invoke privileged popup-only handlers (IMPORT_PROFILE, OPEN_HUD)
   const webImport = await call({ type: "IMPORT_PROFILE", rawProfile: {} }, { ...topSender, url: "https://company.example/apply" });
   assert.equal(webImport.ok, false);
   const popupImport = await call({ type: "IMPORT_PROFILE", rawProfile: { personal: { full_name: "Ada" } } }, {
@@ -202,7 +197,7 @@ test("background rejects unauthorized frames, expired/invalid runTokens, unrelat
   assert.equal(popupImport.ok, true);
 });
 
-test("background DETECT_TAB_ATS uses frame 0 only, guards oversized PDF/non-object bridge responses, and clears data", async () => {
+test("background DETECT_TAB_ATS uses frame 0 only, guards oversized bundled PDF responses, and clears data", async () => {
   const harness = createBgHarness();
   const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
 
@@ -216,9 +211,7 @@ test("background DETECT_TAB_ATS uses frame 0 only, guards oversized PDF/non-obje
     true
   );
 
-  // Oversized Content-Length bridge document fetch is rejected before arrayBuffer buffering
-  harness.storage.bridgeUrl = "http://127.0.0.1:8765";
-  harness.storage.bridgeToken = "tok";
+  // Oversized Content-Length bundled PDF fetch is rejected before arrayBuffer buffering
   let arrayBufferCalled = false;
   harness.setFetch(async () => ({
     ok: true,
@@ -236,10 +229,15 @@ test("background DETECT_TAB_ATS uses frame 0 only, guards oversized PDF/non-obje
   assert.match(docRes.error, /8 MB/);
   assert.equal(arrayBufferCalled, false);
 
-  // SYNC_BRIDGE_PROFILE rejects array JSON from bridge
-  harness.setFetch(async () => ({ ok: true, status: 200, json: async () => ["not", "an", "object"] }));
-  const syncRes = await harness.call({ type: "SYNC_BRIDGE_PROFILE" }, popupSender);
-  assert.equal(syncRes.ok, false);
+  // Legacy bridge storage keys are cleaned up on upgrade/install
+  harness.storage.bridgeEnabled = true;
+  harness.storage.bridgeUrl = "http://127.0.0.1:8765";
+  harness.storage.bridgeToken = "old-token";
+  harness.runInstalled();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal("bridgeEnabled" in harness.storage, false);
+  assert.equal("bridgeUrl" in harness.storage, false);
+  assert.equal("bridgeToken" in harness.storage, false);
 
   // Web page cannot invoke CLEAR_ALL_DATA; extension page can
   const webClear = await harness.call({ type: "CLEAR_ALL_DATA" }, topSender);
@@ -407,63 +405,6 @@ test("background SET_ENABLED pauses extension, clears active run tokens, and rej
   assert.equal((await harness.call({ type: "START_AUTOFILL", tabId: 88, injectFirst: false }, popupSender)).ok, true);
 });
 
-test("background SET_BRIDGE_ENABLED blocks bridge health, sync, and doc fetches even when token is saved", async () => {
-  const harness = createBgHarness();
-  const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
-  const topSender = {
-    id: "ext-test-id",
-    tab: { id: 91, url: "https://boards.greenhouse.io/acme/jobs/2" },
-    frameId: 0,
-    origin: "https://boards.greenhouse.io",
-    url: "https://boards.greenhouse.io/acme/jobs/2"
-  };
-
-  harness.storage.bridgeUrl = "http://127.0.0.1:8765";
-  harness.storage.bridgeToken = "saved-secret-token";
-  const fetchedUrls = [];
-  harness.setFetch(async (url) => {
-    fetchedUrls.push(String(url));
-    return { ok: true, status: 200, json: async () => ({ personal: { full_name: "Synced User" } }) };
-  });
-
-  // Web page cannot flip the bridge toggle
-  const webAttempt = await harness.call({ type: "SET_BRIDGE_ENABLED", enabled: false }, topSender);
-  assert.equal(webAttempt.ok, false);
-
-  // Turning bridge off keeps token but blocks BRIDGE_HEALTH, SYNC_BRIDGE_PROFILE, and FETCH_DOC bridge calls
-  const offRes = await harness.call({ type: "SET_BRIDGE_ENABLED", enabled: false }, popupSender);
-  assert.equal(offRes.ok, true);
-  assert.equal(harness.storage.bridgeToken, "saved-secret-token");
-
-  const healthOff = await harness.call({ type: "BRIDGE_HEALTH" }, popupSender);
-  assert.equal(healthOff.online, false);
-  assert.equal(healthOff.reason, "disabled");
-
-  const syncOff = await harness.call({ type: "SYNC_BRIDGE_PROFILE" }, popupSender);
-  assert.equal(syncOff.ok, false);
-  assert.match(syncOff.error, /turned off/i);
-
-  await harness.call({ type: "START_AUTOFILL", tabId: 91, injectFirst: false }, topSender);
-  const runToken = harness.sentToTab.find((m) => m.tabId === 91 && m.msg.type === "RUN_AUTOFILL_FRAME").msg.runToken;
-  const docOff = await harness.call({ type: "FETCH_DOC", docKey: "resume_primary", runToken }, topSender);
-  assert.equal(docOff.ok, false);
-  assert.equal(
-    fetchedUrls.some((u) => u.startsWith("http://127.0.0.1:8765")),
-    false,
-    "Bridge fetch must not be called while bridge is disabled"
-  );
-
-  // Re-enabling restores bridge calls using the preserved token
-  const onRes = await harness.call({ type: "SET_BRIDGE_ENABLED", enabled: true }, popupSender);
-  assert.equal(onRes.ok, true);
-  const syncOn = await harness.call({ type: "SYNC_BRIDGE_PROFILE" }, popupSender);
-  assert.equal(syncOn.ok, true);
-  assert.deepEqual(
-    fetchedUrls.filter((u) => u.startsWith("http://127.0.0.1:8765")),
-    ["http://127.0.0.1:8765/profile"]
-  );
-});
-
 test("background popup-only state handlers reject sender.tab, spoofed URLs, and non-popup extension pages; pause blocks SAVE_QA", async () => {
   const harness = createBgHarness();
   const popupSender = { id: "ext-test-id", url: "chrome-extension://ext-test-id/popup.html" };
@@ -499,12 +440,9 @@ test("background popup-only state handlers reject sender.tab, spoofed URLs, and 
 
   const popupOnlyMessages = [
     { type: "SET_ENABLED", enabled: false },
-    { type: "SET_BRIDGE_ENABLED", enabled: true },
     { type: "OPEN_HUD", tabId: 50 },
     { type: "DETECT_TAB_ATS", tabId: 50 },
-    { type: "BRIDGE_HEALTH" },
     { type: "IMPORT_PROFILE", rawProfile: { personal: { full_name: "Mallory" } } },
-    { type: "SYNC_BRIDGE_PROFILE" },
     { type: "CLEAR_ALL_DATA" }
   ];
 

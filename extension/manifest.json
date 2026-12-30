@@ -9,13 +9,7 @@
     "activeTab",
     "scripting"
   ],
-  "host_permissions": [
-    "http://127.0.0.1:8765/*",
-    "http://localhost:8765/*"
-  ],
   "optional_host_permissions": [
-    "http://127.0.0.1/*",
-    "http://localhost/*",
     "https://*.greenhouse.io/*",
     "https://*.lever.co/*",
     "https://*.ashbyhq.com/*",

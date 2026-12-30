@@ -1,6 +1,5 @@
 extension/bundled/profile.json
 extension/bundled/*.pdf
-bridge/data/
 node_modules/
 __pycache__/
 *.pyc

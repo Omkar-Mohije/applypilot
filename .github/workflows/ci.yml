@@ -19,14 +19,6 @@ jobs:
         run: npm run lint
       - name: Run unit, IndexedDB migration, background, and JSDOM tests
         run: npm test
-      - name: Lint Python with Ruff
-        uses: astral-sh/ruff-action@v3
-        with:
-          args: check bridge/ tests/test_bridge.py
-      - name: Verify Python bridge syntax and HTTP integration tests
-        run: |
-          python3 -m py_compile bridge/server.py
-          python3 tests/test_bridge.py
       - name: Verify release packager output
         run: npm run package
       - name: Install Playwright Chromium and run real-browser E2E tests

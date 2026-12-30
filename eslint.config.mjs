@@ -13,7 +13,7 @@ const IAF_GLOBALS = {
 
 export default [
   {
-    ignores: ["node_modules/**", "dist/**", "bridge/**"]
+    ignores: ["node_modules/**", "dist/**"]
   },
   js.configs.recommended,
   {

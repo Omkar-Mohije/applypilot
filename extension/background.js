@@ -10,7 +10,7 @@ const CONTENT_SCRIPT_FILES = [
   "content.js"
 ];
 
-// Unified lock so SAVE_QA, SYNC_BRIDGE_PROFILE, IMPORT_PROFILE, and startup never race
+// Unified lock so SAVE_QA, IMPORT_PROFILE, and startup never race
 let profileLock = Promise.resolve();
 function withProfileLock(fn) {
   const result = profileLock.then(fn);
@@ -93,37 +93,6 @@ function isAuthorizedFrame(sender) {
   return frameOrigin === topOrigin || IAFPermissions.isAllowedAtsOrigin(frameOrigin);
 }
 
-async function getBridgeConfig() {
-  const { bridgeEnabled, bridgeUrl, bridgeToken } = await chrome.storage.local.get(["bridgeEnabled", "bridgeUrl", "bridgeToken"]);
-  const token = (bridgeToken || "").trim();
-  const enabled = bridgeEnabled !== undefined ? Boolean(bridgeEnabled) : Boolean(token);
-  const check = IAFPermissions.validateBridgeUrl(bridgeUrl);
-  if (!check.ok) {
-    return { enabled, valid: false, error: check.error, url: "", token };
-  }
-  return {
-    enabled,
-    valid: true,
-    url: check.url,
-    originPattern: check.originPattern,
-    token
-  };
-}
-
-async function bridgeFetch(path, options = {}, timeoutMs = 1500) {
-  const cfg = await getBridgeConfig();
-  if (!cfg.enabled) throw new Error("Local bridge is turned off. Enable it under Local Bridge Settings.");
-  if (!cfg.valid) throw new Error(cfg.error || "Invalid bridge URL");
-  if (!cfg.token) throw new Error("Bridge token not configured. Paste token from bridge/server.py.");
-  const headers = new Headers(options.headers || {});
-  headers.set("X-Bridge-Token", cfg.token);
-  return fetch(`${cfg.url}${path}`, {
-    ...options,
-    headers,
-    signal: AbortSignal.timeout(timeoutMs)
-  });
-}
-
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   let binary = "";
@@ -169,6 +138,7 @@ async function readBoundedPdfResponse(res) {
 async function startupTasks() {
   await IAFDb.migrateLegacyDocs().catch(() => {});
   await withProfileLock(async () => {
+    await chrome.storage.local.remove?.(["bridgeEnabled", "bridgeUrl", "bridgeToken"]);
     const data = await chrome.storage.local.get(["resumeChoice", "skipFilled", "profile"]);
     await chrome.storage.local.set({
       resumeChoice: data.resumeChoice || "primary",
@@ -187,6 +157,7 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onStartup.addListener(() => {
   IAFDb.migrateLegacyDocs().catch(() => {});
+  chrome.storage.local.remove?.(["bridgeEnabled", "bridgeUrl", "bridgeToken"]).catch?.(() => {});
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -215,14 +186,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await chrome.storage.local.set({ enabled });
         if (!enabled) activeRunTokens.clear();
         sendResponse({ ok: true, enabled });
-        return;
-      }
-
-      if (msg.type === "SET_BRIDGE_ENABLED") {
-        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
-        const bridgeEnabled = Boolean(msg.enabled);
-        await chrome.storage.local.set({ bridgeEnabled });
-        sendResponse({ ok: true, enabled: bridgeEnabled });
         return;
       }
 
@@ -369,25 +332,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
 
-        // 2. Optional authenticated local bridge
-        const cfg = await getBridgeConfig();
-        if (cfg.enabled && cfg.valid && cfg.token) {
-          try {
-            const res = await bridgeFetch(`/document/${encodeURIComponent(docKey)}`, { method: "GET" }, 2000);
-            if (res.ok) {
-              const bounded = await readBoundedPdfResponse(res);
-              if (bounded.ok) {
-                const filename = res.headers.get("X-Filename") || `${docKey}.pdf`;
-                sendResponse({ ok: true, filename, base64: arrayBufferToBase64(bounded.buffer), source: "bridge" });
-                return;
-              }
-              sendResponse({ ok: false, error: bounded.error });
-              return;
-            }
-          } catch (_err) {}
-        }
-
-        // 3. Optional local bundled/<docKey>.pdf fallback (git-ignored)
+        // 2. Optional local bundled/<docKey>.pdf fallback (git-ignored)
         try {
           const res = await fetch(chrome.runtime.getURL(`bundled/${docKey}.pdf`));
           if (res.ok) {
@@ -396,6 +341,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               sendResponse({ ok: true, filename: `${docKey}.pdf`, base64: arrayBufferToBase64(bounded.buffer), source: "bundled" });
               return;
             }
+            sendResponse({ ok: false, error: bounded.error });
+            return;
           }
         } catch (_err) {}
 
@@ -436,34 +383,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
 
-      if (msg.type === "BRIDGE_HEALTH") {
-        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, online: false, authOk: false, error: "Unauthorized caller" }); return; }
-        const cfg = await getBridgeConfig();
-        if (!cfg.enabled) {
-          sendResponse({ online: false, authOk: false, reason: "disabled" });
-          return;
-        }
-        if (!cfg.valid) {
-          sendResponse({ online: false, authOk: false, reason: "invalid_url" });
-          return;
-        }
-        if (!cfg.token) {
-          sendResponse({ online: false, authOk: false, reason: "not_configured" });
-          return;
-        }
-        try {
-          const res = await bridgeFetch("/health", { method: "GET" }, 1200);
-          sendResponse({
-            online: res.ok,
-            authOk: res.status !== 401 && res.status !== 403,
-            reason: res.status === 401 || res.status === 403 ? "bad_token" : res.ok ? "ok" : "error"
-          });
-        } catch (_err) {
-          sendResponse({ online: false, authOk: false, reason: "offline" });
-        }
-        return;
-      }
-
       if (msg.type === "IMPORT_PROFILE") {
         if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
         const result = await withProfileLock(async () => {
@@ -475,42 +394,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           await chrome.storage.local.set({ profile });
           return { ok: true, profile, warnings };
-        });
-        sendResponse(result);
-        return;
-      }
-
-      if (msg.type === "SYNC_BRIDGE_PROFILE") {
-        if (!isExtensionPageSender(sender)) { sendResponse({ ok: false, error: "Unauthorized caller" }); return; }
-        const cfg = await getBridgeConfig();
-        if (!cfg.enabled) {
-          sendResponse({ ok: false, error: "Local bridge is turned off. Enable it under Local Bridge Settings." });
-          return;
-        }
-        if (!cfg.valid) {
-          sendResponse({ ok: false, error: cfg.error || "Invalid bridge URL" });
-          return;
-        }
-        if (!cfg.token) {
-          sendResponse({ ok: false, error: "Bridge token not configured. Paste token from bridge/server.py." });
-          return;
-        }
-        const result = await withProfileLock(async () => {
-          const res = await bridgeFetch("/profile", { method: "GET" }, 1500);
-          if (!res.ok) {
-            return { ok: false, error: `Bridge returned HTTP ${res.status}` };
-          }
-          const bridgeRaw = await res.json();
-          if (!bridgeRaw || typeof bridgeRaw !== "object" || Array.isArray(bridgeRaw)) {
-            return { ok: false, error: "Bridge returned invalid profile JSON object" };
-          }
-          const { profile: existing } = await chrome.storage.local.get("profile");
-          if (existing?.custom_qa_cache) {
-            bridgeRaw.custom_qa_cache = IAFProfile.mergeQaCaches(bridgeRaw.custom_qa_cache, existing.custom_qa_cache);
-          }
-          const { profile, warnings } = IAFProfile.validateAndNormalizeProfile(bridgeRaw);
-          await chrome.storage.local.set({ profile });
-          return { ok: true, profile, warnings, source: "bridge" };
         });
         sendResponse(result);
         return;
@@ -687,26 +570,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           };
           profile.custom_qa_cache = IAFProfile.sanitizeQaCache(scopedCache);
           await chrome.storage.local.set({ profile });
-
-          let syncedToDisk = false;
-          const cfg = await getBridgeConfig();
-          if (cfg.enabled && cfg.valid && cfg.token) {
-            try {
-              const res = await bridgeFetch(
-                "/qa-cache",
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ scopeKey, question: normQuestion, answer })
-                },
-                1500
-              );
-              syncedToDisk = res.ok;
-            } catch (_err) {
-              syncedToDisk = false;
-            }
-          }
-          return { ok: true, scopeKey, syncedToDisk };
+          return { ok: true, scopeKey };
         });
         sendResponse(result);
         return;

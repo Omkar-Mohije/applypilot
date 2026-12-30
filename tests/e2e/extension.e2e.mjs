@@ -11,6 +11,18 @@ const rootDir = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const extDir = path.join(rootDir, "extension");
 const exampleProfilePath = path.join(extDir, "bundled", "profile.example.json");
 
+// Production extension/manifest.json intentionally has NO localhost host_permissions.
+// E2E tests load a temporary copy with loopback permissions solely to inject headless fixtures.
+function createTestExtensionDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "applypilot-ext-test-"));
+  fs.cpSync(extDir, dir, { recursive: true });
+  const manifestPath = path.join(dir, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  manifest.host_permissions = ["http://127.0.0.1:8765/*", "http://localhost:8765/*"];
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return dir;
+}
+
 async function closeServer(srv) {
   if (!srv) return;
   if (typeof srv.closeAllConnections === "function") srv.closeAllConnections();
@@ -107,14 +119,15 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
   await new Promise((resolve) => unpermittedServer.listen(0, "127.0.0.1", resolve));
   const unpermittedPort = unpermittedServer.address().port;
 
+  const testExtDir = createTestExtensionDir();
   let context;
   try {
     context = await chromium.launchPersistentContext(userDataDir, {
       channel: "chromium",
       headless: true,
       args: [
-        `--disable-extensions-except=${extDir}`,
-        `--load-extension=${extDir}`
+        `--disable-extensions-except=${testExtDir}`,
+        `--load-extension=${testExtDir}`
       ]
     });
 
@@ -160,19 +173,6 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
     await popupPage.waitForFunction(() =>
       document.getElementById("status-resume_primary")?.textContent === "resume.pdf"
     );
-
-    // Reject remote / non-http bridge URLs in popup
-    await popupPage.locator("summary", { hasText: "Optional Local Bridge Settings" }).click();
-    await popupPage.fill("#bridge-url", "https://evil.example");
-    await popupPage.click("#btn-save-bridge");
-    await popupPage.waitForFunction(() =>
-      /must use http:\/\//i.test(document.getElementById("status-text")?.textContent || "")
-    , null, { timeout: 10000 });
-    await popupPage.fill("#bridge-url", "http://evil.example:8765");
-    await popupPage.click("#btn-save-bridge");
-    await popupPage.waitForFunction(() =>
-      /127\.0\.0\.1 or localhost/i.test(document.getElementById("status-text")?.textContent || "")
-    , null, { timeout: 10000 });
     await popupPage.close();
 
     // 3. Open target application page and trigger gesture fill via popup -> real Chrome IPC -> service worker
@@ -393,6 +393,7 @@ test("Real Chromium E2E: extension popup, activeTab restriction, trusted learnin
     if (context) await context.close();
     await closeServer(formServer);
     await closeServer(unpermittedServer);
+    fs.rmSync(testExtDir, { recursive: true, force: true });
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }
@@ -516,14 +517,15 @@ test("Real Chromium E2E: ATS adapters (Greenhouse/Ashby/Workday controls) and cr
   });
   await new Promise((resolve) => dualServer.listen(8765, resolve));
 
+  const testExtDir = createTestExtensionDir();
   let context;
   try {
     context = await chromium.launchPersistentContext(userDataDir, {
       channel: "chromium",
       headless: true,
       args: [
-        `--disable-extensions-except=${extDir}`,
-        `--load-extension=${extDir}`
+        `--disable-extensions-except=${testExtDir}`,
+        `--load-extension=${testExtDir}`
       ]
     });
     // Prevent any real outbound network traffic for mocked ATS iframe srcs
@@ -637,6 +639,7 @@ test("Real Chromium E2E: ATS adapters (Greenhouse/Ashby/Workday controls) and cr
     if (context) await context.close();
     await closeServer(blockedServer);
     await closeServer(dualServer);
+    fs.rmSync(testExtDir, { recursive: true, force: true });
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }
@@ -664,14 +667,15 @@ test("Real Chromium E2E: Learned answers popup viewer displays learned entry, de
   });
   await new Promise((resolve) => server.listen(8765, resolve));
 
+  const testExtDir = createTestExtensionDir();
   let context;
   try {
     context = await chromium.launchPersistentContext(userDataDir, {
       channel: "chromium",
       headless: true,
       args: [
-        `--disable-extensions-except=${extDir}`,
-        `--load-extension=${extDir}`
+        `--disable-extensions-except=${testExtDir}`,
+        `--load-extension=${testExtDir}`
       ]
     });
 
@@ -759,12 +763,13 @@ test("Real Chromium E2E: Learned answers popup viewer displays learned entry, de
   } finally {
     if (context) await context.close();
     await closeServer(server);
+    fs.rmSync(testExtDir, { recursive: true, force: true });
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }
 });
 
-test("Real Chromium E2E: #toggle-enabled pauses autofill and #toggle-bridge-enabled keeps saved token", async () => {
+test("Real Chromium E2E: #toggle-enabled pauses autofill and re-enabling restores it", async () => {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "applypilot-e2e-toggles-"));
   const tmpFilesDir = fs.mkdtempSync(path.join(os.tmpdir(), "applypilot-files-toggles-"));
   const profileJsonPath = path.join(tmpFilesDir, "profile.json");
@@ -782,14 +787,15 @@ test("Real Chromium E2E: #toggle-enabled pauses autofill and #toggle-bridge-enab
   });
   await new Promise((resolve) => server.listen(8765, resolve));
 
+  const testExtDir = createTestExtensionDir();
   let context;
   try {
     context = await chromium.launchPersistentContext(userDataDir, {
       channel: "chromium",
       headless: true,
       args: [
-        `--disable-extensions-except=${extDir}`,
-        `--load-extension=${extDir}`
+        `--disable-extensions-except=${testExtDir}`,
+        `--load-extension=${testExtDir}`
       ]
     });
 
@@ -801,22 +807,6 @@ test("Real Chromium E2E: #toggle-enabled pauses autofill and #toggle-bridge-enab
     await popup.goto(`chrome-extension://${extId}/popup.html`);
     await popup.setInputFiles("#import-profile", profileJsonPath);
     await popup.waitForFunction(() => document.getElementById("profile-summary")?.textContent === "Jane Doe");
-
-    // Save a bridge token and enable bridge
-    await popup.locator("summary", { hasText: "Optional Local Bridge Settings" }).click();
-    await popup.fill("#bridge-token", "persisted-test-token-123");
-    await popup.click("#btn-save-bridge");
-    await popup.waitForFunction(() => document.getElementById("toggle-bridge-enabled")?.checked === true);
-
-    // Turn bridge OFF via real checkbox click (power-switch label) -> token stays saved, Sync button disabled
-    await popup.locator("label.power-switch", { has: popup.locator("#toggle-bridge-enabled") }).click();
-    await popup.waitForFunction(() => document.getElementById("toggle-bridge-enabled")?.checked === false);
-    const afterBridgeOff = await sw.evaluate(async () =>
-      chrome.storage.local.get(["bridgeEnabled", "bridgeToken"])
-    );
-    assert.equal(afterBridgeOff.bridgeEnabled, false);
-    assert.equal(afterBridgeOff.bridgeToken, "persisted-test-token-123", "Saved token must persist when bridge is turned off");
-    assert.equal(await popup.isDisabled("#btn-sync-bridge"), true);
 
     // Open target page, turn ApplyPilot OFF -> #btn-autofill disabled and START_AUTOFILL does nothing
     const formPage = await context.newPage();
@@ -854,6 +844,7 @@ test("Real Chromium E2E: #toggle-enabled pauses autofill and #toggle-bridge-enab
   } finally {
     if (context) await context.close();
     await closeServer(server);
+    fs.rmSync(testExtDir, { recursive: true, force: true });
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }

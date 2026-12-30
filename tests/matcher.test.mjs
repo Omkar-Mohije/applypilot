@@ -263,25 +263,7 @@ test("country-specific work authorization handles Indian, international, missing
   assert.match(legacyGeneric.reason, /default profile work authorization/i);
 });
 
-test("bridge URL validation and ATS permission helpers enforce least privilege", () => {
-  assert.deepEqual(Permissions.validateBridgeUrl("http://127.0.0.1:8765"), {
-    ok: true,
-    url: "http://127.0.0.1:8765",
-    originPattern: "http://127.0.0.1:8765/*",
-    isDefaultPort: true
-  });
-  assert.deepEqual(Permissions.validateBridgeUrl("http://localhost:9000/"), {
-    ok: true,
-    url: "http://localhost:9000",
-    originPattern: "http://localhost:9000/*",
-    isDefaultPort: false
-  });
-  assert.equal(Permissions.validateBridgeUrl("https://127.0.0.1:8765").ok, false);
-  assert.equal(Permissions.validateBridgeUrl("http://evil.example:8765").ok, false);
-  assert.equal(Permissions.validateBridgeUrl("http://0.0.0.0:8765").ok, false);
-  assert.equal(Permissions.validateBridgeUrl("http://user:pass@127.0.0.1:8765").ok, false);
-  assert.equal(Permissions.validateBridgeUrl("http://127.0.0.1:8765/path").ok, false);
-
+test("ATS permission helpers enforce least privilege", () => {
   assert.equal(
     Permissions.getAtsOriginPatternForFrameUrl("https://boards.greenhouse.io/embed/job_app", "https://company.example"),
     "https://boards.greenhouse.io/*"

@@ -68,7 +68,6 @@
         </label>
         <button id="btn-export-profile" class="btn-small">Export JSON</button>
         <button id="btn-download-template" class="btn-small" title="Download starter profile.example.json">Template</button>
-        <button id="btn-sync-bridge" class="btn-small" title="Pull profile from authenticated local bridge">Bridge</button>
       </div>
     </div>
 
@@ -112,24 +111,6 @@
       <summary>Learned answers (<span id="qa-cache-count">0</span>)</summary>
       <div class="bridge-box" id="qa-cache-list">
         <div class="qa-empty">No learned answers saved yet.</div>
-      </div>
-    </details>
-
-    <details class="collapsible">
-      <summary>Optional Local Bridge Settings</summary>
-      <div class="bridge-box">
-        <div class="row-between" style="margin-bottom:4px;">
-          <span class="field-label" style="margin-bottom:0;">Enable Local Bridge</span>
-          <label class="power-switch" title="Turn Local Bridge sync On / Off">
-            <input type="checkbox" id="toggle-bridge-enabled" aria-label="Enable Local Bridge" />
-            <span class="power-slider"></span>
-          </label>
-        </div>
-        <label class="field-label" for="bridge-url">Bridge URL (127.0.0.1 / localhost only)</label>
-        <input type="url" id="bridge-url" class="text-input" placeholder="http://127.0.0.1:8765" />
-        <label class="field-label" for="bridge-token">Bridge Token (X-Bridge-Token)</label>
-        <input type="password" id="bridge-token" class="text-input" placeholder="Paste token from bridge/server.py" />
-        <button id="btn-save-bridge" class="btn-small" style="width: 100%;">Save Bridge Settings</button>
       </div>
     </details>
 

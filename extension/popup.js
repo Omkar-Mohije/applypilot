@@ -14,10 +14,6 @@ const profileSummary = document.getElementById("profile-summary");
 const profileWarn = document.getElementById("profile-warn");
 const onboardingTip = document.getElementById("onboarding-tip");
 const conflictBox = document.getElementById("migration-conflicts-box");
-const bridgeUrlInput = document.getElementById("bridge-url");
-const bridgeTokenInput = document.getElementById("bridge-token");
-const toggleBridgeEnabled = document.getElementById("toggle-bridge-enabled");
-const btnSyncBridge = document.getElementById("btn-sync-bridge");
 const diagPreview = document.getElementById("diag-preview");
 const btnClearAllData = document.getElementById("btn-clear-all-data");
 const qaCacheDetails = document.getElementById("qa-cache-details");
@@ -183,8 +179,7 @@ async function refreshPermissionsUi(tab) {
   }
 
   const allPerms = await chrome.permissions.getAll();
-  const defaultOrigins = new Set(["http://127.0.0.1:8765/*", "http://localhost:8765/*"]);
-  const extraOrigins = (allPerms.origins || []).filter((o) => !defaultOrigins.has(o));
+  const extraOrigins = allPerms.origins || [];
   permActions.style.display = extraOrigins.length > 0 ? "block" : "none";
 }
 
@@ -193,18 +188,6 @@ function applyEnabledUi(isEnabled) {
   if (cardEl) cardEl.classList.toggle("paused", !isEnabled);
   if (btnOpenHud) btnOpenHud.disabled = !isEnabled;
   if (btnAutofill) btnAutofill.disabled = !isEnabled;
-}
-
-function applyBridgeEnabledUi(isBridgeEnabled) {
-  if (toggleBridgeEnabled) toggleBridgeEnabled.checked = isBridgeEnabled;
-  if (btnSyncBridge) {
-    btnSyncBridge.disabled = !isBridgeEnabled;
-    btnSyncBridge.style.opacity = isBridgeEnabled ? "" : "0.55";
-    btnSyncBridge.style.cursor = isBridgeEnabled ? "" : "not-allowed";
-    btnSyncBridge.title = isBridgeEnabled
-      ? "Pull profile from authenticated local bridge"
-      : "Turn on Local Bridge under Local Bridge Settings";
-  }
 }
 
 function truncateAnswer(text, maxLen = 80) {
@@ -328,16 +311,11 @@ async function refreshQaCache() {
 }
 
 async function refreshState() {
-  const data = await chrome.storage.local.get(["enabled", "bridgeEnabled", "resumeChoice", "skipFilled", "profile", "bridgeUrl", "bridgeToken"]);
+  const data = await chrome.storage.local.get(["enabled", "resumeChoice", "skipFilled", "profile"]);
   const isEnabled = data.enabled !== false;
-  const savedToken = (data.bridgeToken || "").trim();
-  const isBridgeEnabled = data.bridgeEnabled !== undefined ? Boolean(data.bridgeEnabled) : Boolean(savedToken);
   applyEnabledUi(isEnabled);
-  applyBridgeEnabledUi(isBridgeEnabled);
   resumeSelect.value = data.resumeChoice || "primary";
   toggleSkipFilled.checked = data.skipFilled !== undefined ? Boolean(data.skipFilled) : true;
-  bridgeUrlInput.value = data.bridgeUrl || "http://127.0.0.1:8765";
-  bridgeTokenInput.value = data.bridgeToken || "";
 
   applyDocumentLabels(data.profile);
 
@@ -359,38 +337,7 @@ async function refreshState() {
   await refreshDocsMeta();
   await refreshMigrationUi();
   await refreshQaCache();
-
-  if (isEnabled && isBridgeEnabled && savedToken) {
-    chrome.runtime.sendMessage({ type: "BRIDGE_HEALTH" }, (res) => {
-      if (res?.online) setStatus(true, "Ready · Local Bridge Connected");
-      else if (res && res.reason === "bad_token") setStatus(false, "Ready · Bridge token rejected");
-      else if (res && res.reason === "invalid_url") setStatus(false, "Invalid Bridge URL configured");
-    });
-  }
 }
-
-toggleBridgeEnabled?.addEventListener("change", () => {
-  const enabled = toggleBridgeEnabled.checked;
-  applyBridgeEnabledUi(enabled);
-  chrome.runtime.sendMessage({ type: "SET_BRIDGE_ENABLED", enabled }, (res) => {
-    if (!res?.ok) {
-      applyBridgeEnabledUi(!enabled);
-      setStatus(false, res?.error || "Could not update bridge state");
-      return;
-    }
-    if (!enabled) {
-      setStatus(true, "Local Bridge turned off (saved token kept)");
-      return;
-    }
-    chrome.runtime.sendMessage({ type: "BRIDGE_HEALTH" }, (health) => {
-      if (health?.online) setStatus(true, "Local Bridge turned on · Connected");
-      else if (health?.reason === "not_configured") setStatus(false, "Bridge enabled — paste token & click Save");
-      else if (health?.reason === "bad_token") setStatus(false, "Bridge enabled — token rejected");
-      else if (health?.reason === "invalid_url") setStatus(false, "Invalid Bridge URL configured");
-      else setStatus(false, "Bridge enabled — server unreachable");
-    });
-  });
-});
 
 toggleEnabled?.addEventListener("change", () => {
   const enabled = toggleEnabled.checked;
@@ -440,8 +387,7 @@ toggleAtsIframes.addEventListener("change", async () => {
 
 btnRevokePerms.addEventListener("click", async () => {
   const allPerms = await chrome.permissions.getAll();
-  const defaultOrigins = new Set(["http://127.0.0.1:8765/*", "http://localhost:8765/*"]);
-  const extraOrigins = (allPerms.origins || []).filter((o) => !defaultOrigins.has(o));
+  const extraOrigins = allPerms.origins || [];
   if (extraOrigins.length) {
     await chrome.permissions.remove({ origins: extraOrigins });
     setStatus(true, `Revoked ${extraOrigins.length} optional host permission(s)`);
@@ -537,62 +483,6 @@ document.getElementById("btn-export-profile").addEventListener("click", async ()
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
-document.getElementById("btn-sync-bridge").addEventListener("click", () => {
-  if (toggleBridgeEnabled && !toggleBridgeEnabled.checked) {
-    setStatus(false, "Local bridge is turned off. Enable it under Local Bridge Settings.");
-    return;
-  }
-  chrome.runtime.sendMessage({ type: "SYNC_BRIDGE_PROFILE" }, (res) => {
-    if (res?.ok) {
-      profileSummary.textContent = res.profile.personal.full_name || res.profile.personal.email || "Synced";
-      applyDocumentLabels(res.profile);
-      showWarnings(res.warnings);
-      refreshQaCache();
-      setStatus(true, "Synced profile from local bridge");
-    } else {
-      setStatus(false, res?.error || "Bridge unavailable or unauthorized");
-    }
-  });
-});
-
-document.getElementById("btn-save-bridge").addEventListener("click", async () => {
-  const check = IAFPermissions.validateBridgeUrl(bridgeUrlInput.value);
-  if (!check.ok) {
-    setStatus(false, check.error);
-    return;
-  }
-
-  if (!check.isDefaultPort) {
-    if (!(await chrome.permissions.contains({ origins: [check.originPattern] }))) {
-      const granted = await chrome.permissions.request({ origins: [check.originPattern] });
-      if (!granted) {
-        setStatus(false, "Bridge host permission declined");
-        return;
-      }
-    }
-  }
-
-  const trimmedToken = bridgeTokenInput.value.trim();
-  const bridgeEnabled = toggleBridgeEnabled ? toggleBridgeEnabled.checked || Boolean(trimmedToken) : Boolean(trimmedToken);
-  applyBridgeEnabledUi(bridgeEnabled);
-  await chrome.storage.local.set({
-    bridgeEnabled,
-    bridgeUrl: check.url,
-    bridgeToken: trimmedToken
-  });
-
-  const tab = await getActiveHttpTab();
-  await refreshPermissionsUi(tab);
-
-  chrome.runtime.sendMessage({ type: "BRIDGE_HEALTH" }, (res) => {
-    if (res?.online) setStatus(true, "Bridge connected & authenticated");
-    else if (res?.reason === "disabled") setStatus(true, "Saved settings (Local Bridge is turned off)");
-    else if (res?.reason === "not_configured") setStatus(false, "Saved URL (paste token to connect)");
-    else if (res && res.reason === "bad_token") setStatus(false, "Saved settings (bridge rejected token)");
-    else setStatus(false, "Saved settings (bridge unreachable)");
-  });
-});
-
 document.querySelectorAll('.pdf-grid input[type="file"]').forEach((input) => {
   input.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
@@ -629,7 +519,7 @@ document.querySelectorAll("[data-del-key]").forEach((btn) => {
 });
 
 document.getElementById("btn-copy-diag")?.addEventListener("click", async () => {
-  const store = await chrome.storage.local.get(["enabled", "bridgeEnabled", "profile", "bridgeUrl", "bridgeToken", "resumeChoice", "skipFilled"]);
+  const store = await chrome.storage.local.get(["enabled", "profile", "resumeChoice", "skipFilled"]);
   const manifest = chrome.runtime.getManifest();
   const perms = await chrome.permissions.getAll();
   const docsMeta = await IAFDb.listDocMeta();
@@ -661,10 +551,7 @@ document.getElementById("btn-copy-diag")?.addEventListener("click", async () => 
     qaCacheEntries: IAFProfile.countQaEntries(p?.custom_qa_cache),
     settings: {
       resumeChoice: store.resumeChoice || "primary",
-      skipFilled: store.skipFilled !== undefined ? Boolean(store.skipFilled) : true,
-      bridgeEnabled: store.bridgeEnabled !== undefined ? Boolean(store.bridgeEnabled) : Boolean((store.bridgeToken || "").trim()),
-      bridgeUrl: store.bridgeUrl || "http://127.0.0.1:8765",
-      bridgeTokenConfigured: Boolean(store.bridgeToken)
+      skipFilled: store.skipFilled !== undefined ? Boolean(store.skipFilled) : true
     },
     documents: docsSummary,
     migration: {
