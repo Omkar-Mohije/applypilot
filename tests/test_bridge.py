@@ -172,7 +172,7 @@ try:
     # Test Windows token ACL helper: real call on Windows + simulated failure warning
     import contextlib
     import io
-    import unittest.mock as mock
+    from unittest import mock
     sys.path.insert(0, str(root / "bridge"))
     import server as bridge_server
     acl_token_path = tmp / "acl_token_test"

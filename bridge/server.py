@@ -87,7 +87,7 @@ def restrict_windows_token_acl(path: Path) -> bool:
         who = subprocess.run(["whoami"], capture_output=True, text=True, check=False, timeout=5)
         if who.returncode == 0 and who.stdout.strip():
             principal = who.stdout.strip()
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         principal = ""
     if not principal:
         user = (os.environ.get("USERNAME") or "").strip()
@@ -118,7 +118,7 @@ def restrict_windows_token_acl(path: Path) -> bool:
             )
             return False
         return True
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         print(
             f"WARNING: Failed to restrict Windows ACL on token file ({path}); "
             f"file permissions may be readable by other local accounts. Details: {exc}",
@@ -167,16 +167,15 @@ def is_valid_pdf_bytes(blob: bytes) -> bool:
     if not blob.startswith(b"%PDF-"):
         return False
     head = blob[:2048]
-    if re.search(rb"\b\d+\s+\d+\s+obj\b", head) or b"xref" in head:
-        if b"%%EOF" not in blob[-1024:]:
-            return False
+    if (re.search(rb"\b\d+\s+\d+\s+obj\b", head) or b"xref" in head) and b"%%EOF" not in blob[-1024:]:
+        return False
     return True
 
 
 def load_profile_dict(profile_path: Path) -> dict:
     raw = json.loads(profile_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
-        raise ValueError("Profile root must be a JSON object")
+        raise TypeError("Profile root must be a JSON object")
     return raw
 
 
@@ -245,7 +244,7 @@ def make_handler(cfg):
                         return
                     try:
                         data = load_profile_dict(cfg.profile)
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         self._send_json(500, {"error": "Malformed profile.json"})
                         return
                 self._send_json(200, data)
@@ -313,10 +312,10 @@ def make_handler(cfg):
                     raise ValueError("Truncated body")
                 body = json.loads(raw_body.decode("utf-8"))
                 if not isinstance(body, dict):
-                    raise ValueError("Body must be JSON object")
+                    raise TypeError("Body must be JSON object")
                 question = normalize_text(str(body["question"]))
                 answer = str(body["answer"]).strip()
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, UnicodeDecodeError):
                 self._send_json(400, {"error": "Invalid JSON body"})
                 return
 
@@ -345,7 +344,7 @@ def make_handler(cfg):
                 if cfg.profile.is_file():
                     try:
                         profile = load_profile_dict(cfg.profile)
-                    except Exception:
+                    except (OSError, ValueError, TypeError):
                         self._send_json(500, {"error": "Malformed profile.json"})
                         return
                 else:
