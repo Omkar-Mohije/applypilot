@@ -740,3 +740,98 @@ test("Real Chromium E2E: Learned answers popup viewer displays learned entry, de
     fs.rmSync(tmpFilesDir, { recursive: true, force: true });
   }
 });
+
+test("Real Chromium E2E: #toggle-enabled pauses autofill and #toggle-bridge-enabled keeps saved token", async () => {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "applypilot-e2e-toggles-"));
+  const tmpFilesDir = fs.mkdtempSync(path.join(os.tmpdir(), "applypilot-files-toggles-"));
+  const profileJsonPath = path.join(tmpFilesDir, "profile.json");
+
+  const baseProfile = JSON.parse(fs.readFileSync(exampleProfilePath, "utf8"));
+  fs.writeFileSync(profileJsonPath, JSON.stringify(baseProfile, null, 2));
+
+  const toggleFormHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>
+    <form><label for="fn">First name</label><input id="fn" name="first_name" /></form>
+  </body></html>`;
+
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(toggleFormHtml);
+  });
+  await new Promise((resolve) => server.listen(8765, resolve));
+
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: "chromium",
+      headless: true,
+      args: [
+        `--disable-extensions-except=${extDir}`,
+        `--load-extension=${extDir}`
+      ]
+    });
+
+    let [sw] = context.serviceWorkers();
+    if (!sw) sw = await context.waitForEvent("serviceworker");
+    const extId = new URL(sw.url()).host;
+
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${extId}/popup.html`);
+    await popup.setInputFiles("#import-profile", profileJsonPath);
+    await popup.waitForFunction(() => document.getElementById("profile-summary")?.textContent === "Jane Doe");
+
+    // Save a bridge token and enable bridge
+    await popup.locator("summary", { hasText: "Optional Local Bridge Settings" }).click();
+    await popup.fill("#bridge-token", "persisted-test-token-123");
+    await popup.click("#btn-save-bridge");
+    await popup.waitForFunction(() => document.getElementById("toggle-bridge-enabled")?.checked === true);
+
+    // Turn bridge OFF via real checkbox click (power-switch label) -> token stays saved, Sync button disabled
+    await popup.locator("label.power-switch", { has: popup.locator("#toggle-bridge-enabled") }).click();
+    await popup.waitForFunction(() => document.getElementById("toggle-bridge-enabled")?.checked === false);
+    const afterBridgeOff = await sw.evaluate(async () =>
+      chrome.storage.local.get(["bridgeEnabled", "bridgeToken"])
+    );
+    assert.equal(afterBridgeOff.bridgeEnabled, false);
+    assert.equal(afterBridgeOff.bridgeToken, "persisted-test-token-123", "Saved token must persist when bridge is turned off");
+    assert.equal(await popup.isDisabled("#btn-sync-bridge"), true);
+
+    // Open target page, turn ApplyPilot OFF -> #btn-autofill disabled and START_AUTOFILL does nothing
+    const formPage = await context.newPage();
+    await formPage.goto("http://127.0.0.1:8765/toggle-form.html");
+    const tabId = await sw.evaluate(async () => (await chrome.tabs.query({ url: "http://127.0.0.1:8765/*" }))[0].id);
+
+    await popup.bringToFront();
+    await popup.locator("label.power-switch", { has: popup.locator("#toggle-enabled") }).click();
+    await popup.waitForFunction(() => document.getElementById("toggle-enabled")?.checked === false);
+    assert.equal(await popup.isDisabled("#btn-autofill"), true);
+    assert.equal(await popup.isDisabled("#btn-open-hud"), true);
+
+    const pausedAttempt = await popup.evaluate((id) =>
+      new Promise((resolve) => chrome.runtime.sendMessage({ type: "START_AUTOFILL", tabId: id, injectFirst: true }, resolve))
+    , tabId);
+    assert.equal(pausedAttempt.ok, false);
+    await formPage.waitForTimeout(300);
+    assert.equal(await formPage.inputValue("#fn"), "", "Autofill must do nothing while extension is Off");
+
+    // Turn ApplyPilot back ON -> Autofill works
+    await popup.locator("label.power-switch", { has: popup.locator("#toggle-enabled") }).click();
+    await popup.waitForFunction(() => document.getElementById("toggle-enabled")?.checked === true);
+    assert.equal(await popup.isDisabled("#btn-autofill"), false);
+
+    const resumedAttempt = await popup.evaluate((id) =>
+      new Promise((resolve) => chrome.runtime.sendMessage({ type: "START_AUTOFILL", tabId: id, injectFirst: true }, resolve))
+    , tabId);
+    assert.equal(resumedAttempt.ok, true);
+    await formPage.bringToFront();
+    await formPage.waitForFunction(() => document.getElementById("fn")?.value === "Jane", null, { timeout: 5000 });
+    assert.equal(await formPage.inputValue("#fn"), "Jane");
+
+    await formPage.close();
+    await popup.close();
+  } finally {
+    if (context) await context.close();
+    server.close();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(tmpFilesDir, { recursive: true, force: true });
+  }
+});
