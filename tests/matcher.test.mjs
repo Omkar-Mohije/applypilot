@@ -624,3 +624,56 @@ test("profile schema_version handles legacy migration, current untouched, future
   assert.equal(roundTrip.warnings.some((w) => /schema_version/i.test(w)), false);
   assert.deepEqual(roundTrip.profile, Profile.validateAndNormalizeProfile(roundTrip.profile).profile);
 });
+
+test("computeScopeKey isolates embed URLs by identifying query param and ignores tokens/job IDs", () => {
+  const ghAcme1 = Profile.computeScopeKey("https://boards.greenhouse.io/embed/job_app?for=Acme&gh_jid=111&token=abc");
+  const ghAcme2 = Profile.computeScopeKey("https://boards.greenhouse.io/embed/job_app?for=acme&gh_jid=222&token=xyz");
+  const ghOther = Profile.computeScopeKey("https://boards.greenhouse.io/embed/job_app?for=OtherCo&gh_jid=111&token=abc");
+  const ghNoFor = Profile.computeScopeKey("https://boards.greenhouse.io/embed/job_app?gh_jid=999&token=secret");
+
+  assert.equal(ghAcme1, "boards.greenhouse.io|embed:acme");
+  assert.equal(ghAcme1, ghAcme2, "Same company with different gh_jid/token must share scope");
+  assert.notEqual(ghAcme1, ghOther, "Different for= companies must have distinct scopes");
+  assert.equal(ghOther, "boards.greenhouse.io|embed:otherco");
+  assert.equal(ghNoFor, "boards.greenhouse.io|embed", "Tokens and job IDs must never enter scope key");
+  assert.equal(Profile.isValidScopeKey(ghAcme1), true);
+  assert.equal(Profile.isValidScopeKey("boards.greenhouse.io|embed:acme:extra"), false);
+
+  // Also works on job-boards.greenhouse.io subdomain and other table entries
+  assert.equal(
+    Profile.computeScopeKey("https://job-boards.greenhouse.io/embed/job_app?for=Stripe&token=t1"),
+    "job-boards.greenhouse.io|embed:stripe"
+  );
+  assert.equal(
+    Profile.computeScopeKey("https://jobs.ashbyhq.com/embed?organization=Linear&jobId=42"),
+    "jobs.ashbyhq.com|embed:linear"
+  );
+  assert.equal(
+    Profile.computeScopeKey("https://jobs.lever.co/embed?company=Figma&token=abc"),
+    "jobs.lever.co|embed:figma"
+  );
+
+  // Embed scopes survive sanitizeQaCache and isolate learned answers in matchField
+  const embedProf = Profile.validateAndNormalizeProfile({
+    ...exampleRaw,
+    custom_qa_cache: {
+      "boards.greenhouse.io|embed:acme": {
+        "how did you hear about us": { answer: "Acme Meetup", savedAt: 1000 }
+      }
+    }
+  }).profile;
+  const acmeHit = Matcher.matchField(
+    { kind: "text", tag: "input", type: "text", label: "How did you hear about us?" },
+    embedProf,
+    { pageUrl: "https://boards.greenhouse.io/embed/job_app?for=acme&gh_jid=999" }
+  );
+  assert.equal(acmeHit.action, "fill");
+  assert.equal(acmeHit.value, "Acme Meetup");
+
+  const otherHit = Matcher.matchField(
+    { kind: "text", tag: "input", type: "text", label: "How did you hear about us?" },
+    embedProf,
+    { pageUrl: "https://boards.greenhouse.io/embed/job_app?for=otherco&gh_jid=999" }
+  );
+  assert.equal(otherHit.action, "suggest", "Learned answer from for=acme must not auto-fill for=otherco");
+});

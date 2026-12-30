@@ -282,7 +282,7 @@ def make_handler(cfg):
             scope_key = None
             if raw_scope is not None:
                 scope_key = str(raw_scope).strip().lower()
-                if not re.fullmatch(r"[a-z0-9.-]+\|[a-z0-9._~%-]*", scope_key) or scope_key == "__legacy__":
+                if not re.fullmatch(r"[a-z0-9.-]+\|[a-z0-9._~%-]*(?::[a-z0-9._~%-]+)?", scope_key) or scope_key == "__legacy__":
                     self._send_json(422, {"error": "Invalid scopeKey"})
                     return
 

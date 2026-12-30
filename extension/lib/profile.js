@@ -124,6 +124,15 @@
   const LEGACY_QA_SCOPE = "__legacy__";
   const DISALLOWED_OBJ_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+  // Pattern table for generic embed/portal path prefixes where a query parameter identifies the tenant.
+  // Never include job IDs (e.g. gh_jid, job_id) or tokens.
+  const EMBED_SCOPE_PATTERNS = [
+    { hostRe: /(^|\.)greenhouse\.io$/i, firstSegment: "embed", queryKey: "for" },
+    { hostRe: /(^|\.)greenhouse\.io$/i, firstSegment: "jobs", queryKey: "for" },
+    { hostRe: /(^|\.)ashbyhq\.com$/i, firstSegment: "embed", queryKey: "organization" },
+    { hostRe: /(^|\.)lever\.co$/i, firstSegment: "embed", queryKey: "company" }
+  ];
+
   function computeScopeKey(rawUrl) {
     if (!rawUrl) return "";
     try {
@@ -131,6 +140,13 @@
       if (!["http:", "https:"].includes(u.protocol) || !u.hostname) return "";
       const host = u.hostname.toLowerCase();
       const seg = (u.pathname.split("/").filter(Boolean)[0] || "").toLowerCase();
+      const rule = EMBED_SCOPE_PATTERNS.find((r) => r.firstSegment === seg && r.hostRe.test(host));
+      if (rule) {
+        const tenant = (u.searchParams.get(rule.queryKey) || "").trim().toLowerCase();
+        if (tenant && /^[a-z0-9._~%-]+$/i.test(tenant)) {
+          return `${host}|${seg}:${tenant}`;
+        }
+      }
       return `${host}|${seg}`;
     } catch (_e) {
       return "";
@@ -140,7 +156,7 @@
   function isValidScopeKey(key) {
     if (typeof key !== "string" || DISALLOWED_OBJ_KEYS.has(key)) return false;
     if (key === LEGACY_QA_SCOPE) return true;
-    return /^[a-z0-9.-]+\|[a-z0-9._~%-]*$/i.test(key);
+    return /^[a-z0-9.-]+\|[a-z0-9._~%-]*(?::[a-z0-9._~%-]+)?$/i.test(key);
   }
 
   function validateQaAnswerValue(rawVal) {
